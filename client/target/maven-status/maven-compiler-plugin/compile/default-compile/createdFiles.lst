@@ -1,6 +1,7 @@
 com\distributed\client\ClientMain$1.class
 com\distributed\client\gui\MainFrame$3.class
 com\distributed\client\gui\LoginFrame.class
+com\distributed\client\network\ClientFileBlockTransfer.class
 com\distributed\client\gui\LoginFrame$4.class
 com\distributed\client\gui\LoginFrame$5$1.class
 com\distributed\client\gui\MainFrame$5.class
@@ -14,6 +15,7 @@ com\distributed\client\gui\LoginFrame$2.class
 com\distributed\client\service\FileTransferManager$TransferTask.class
 com\distributed\client\ClientMain.class
 com\distributed\client\gui\MainFrame$TransferProgressPanel.class
+com\distributed\client\network\ClientFileBlockTransfer$ClientTransferContext.class
 com\distributed\client\gui\LoginFrame$5.class
 com\distributed\client\network\UdpTransferClient.class
 com\distributed\client\config\NettyClientConfig.class
@@ -28,6 +30,7 @@ com\distributed\client\gui\LoginFrame$5$2.class
 com\distributed\client\gui\LoginFrame$3.class
 com\distributed\client\gui\LoginFrame$1.class
 com\distributed\client\gui\MainFrame.class
+com\distributed\client\network\ClientFileBlockTransfer$1.class
 com\distributed\client\service\FileTransferManager.class
 com\distributed\client\network\UdpTransferClient$TransferProgressListener.class
 com\distributed\client\gui\LoginFrame$6.class

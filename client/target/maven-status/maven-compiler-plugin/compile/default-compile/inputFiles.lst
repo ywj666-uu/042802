@@ -3,6 +3,7 @@ D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\clie
 D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\client\config\NettyClientConfig.java
 D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\client\gui\LoginFrame.java
 D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\client\gui\MainFrame.java
+D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\client\network\ClientFileBlockTransfer.java
 D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\client\network\NettyClientHandler.java
 D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\client\network\NettyTcpClient.java
 D:\桌面\ywj solo coder\042802\042802\client\src\main\java\com\distributed\client\network\TcpClient.java

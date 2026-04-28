@@ -26,6 +26,11 @@ D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\comm
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\protocol\NettyMessage.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\protocol\ProtocolMessage.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\protocol\UdpDataPacket.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\FileBlockTransferAdapter.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\HeartbeatManager.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\TransferStateStore.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\TransferTask.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\TransferTaskManager.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\util\FileUtil.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\util\IdGenerator.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\util\SecurityUtil.java

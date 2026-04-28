@@ -9,10 +9,13 @@ com\distributed\server\service\FileService.class
 com\distributed\server\ServerMain.class
 com\distributed\server\storage\dao\DiskQuotaDao.class
 com\distributed\server\service\QuotaPredictionService.class
+com\distributed\server\storage\FileStorageService$NetworkTransferContext.class
+com\distributed\server\network\ServerFileBlockTransfer.class
 com\distributed\server\manager\ChannelManager.class
 com\distributed\server\storage\dao\FileSummaryDao.class
 com\distributed\server\manager\TransactionCallback.class
 com\distributed\server\service\BlockchainService.class
+com\distributed\server\network\ServerFileBlockTransfer$ServerTransferContext.class
 com\distributed\server\storage\FileStorageService$FileCacheEntry.class
 com\distributed\server\storage\FileStorageService.class
 com\distributed\server\service\EdgeCacheService.class
@@ -33,7 +36,9 @@ com\distributed\server\network\NettyServerHandler.class
 com\distributed\server\config\NettyServerConfig.class
 com\distributed\server\storage\dao\BlockchainDao.class
 com\distributed\server\storage\dao\OperationLogDao.class
+com\distributed\server\storage\FileStorageService$FileStreamWriter.class
 com\distributed\server\storage\dao\TransferSessionDao.class
+com\distributed\server\storage\FileStorageService$FileStreamReader.class
 com\distributed\server\config\ServerConfig.class
 com\distributed\server\network\UdpTransferService$TransferStats.class
 com\distributed\server\network\FileTransferSession.class
@@ -47,5 +52,6 @@ com\distributed\server\service\AISummaryService.class
 com\distributed\server\storage\dao\PermissionDao.class
 com\distributed\server\service\EdgeCacheService$CacheStats.class
 com\distributed\server\storage\DataSourceManager.class
+com\distributed\server\storage\FileStorageService$TransferDirection.class
 com\distributed\server\storage\DataStorageManager.class
 com\distributed\server\service\EdgeCacheService$ScoredEntry.class

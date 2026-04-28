@@ -16,6 +16,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public class FileStorageService {
     private static final Logger logger = LogManager.getLogger(FileStorageService.class);
@@ -529,6 +531,457 @@ public class FileStorageService {
                 }
             }
             return missing;
+        }
+    }
+    
+    public FileStreamReader createFileStreamReader(String filePath, int blockSize) throws IOException {
+        return new FileStreamReader(filePath, blockSize);
+    }
+    
+    public FileStreamWriter createFileStreamWriter(String filePath, long fileSize, int blockSize) throws IOException {
+        return new FileStreamWriter(filePath, fileSize, blockSize);
+    }
+    
+    public class FileStreamReader implements Closeable {
+        private final String filePath;
+        private final int blockSize;
+        private final long fileSize;
+        private final int totalBlocks;
+        private RandomAccessFile raf;
+        private int currentBlock = 0;
+        private boolean closed = false;
+        
+        public FileStreamReader(String filePath, int blockSize) throws IOException {
+            this.filePath = filePath;
+            this.blockSize = blockSize > 0 ? blockSize : defaultBlockSize;
+            
+            File file = new File(filePath);
+            if (!file.exists()) {
+                throw new FileNotFoundException("文件不存在: " + filePath);
+            }
+            
+            this.fileSize = file.length();
+            this.totalBlocks = (int) Math.ceil((double) fileSize / this.blockSize);
+            this.raf = new RandomAccessFile(file, "r");
+            
+            logger.debug("FileStreamReader 创建成功: filePath=" + filePath + 
+                ", fileSize=" + fileSize + 
+                ", blockSize=" + this.blockSize + 
+                ", totalBlocks=" + totalBlocks);
+        }
+        
+        public FileBlock readNextBlock() throws IOException {
+            if (closed) {
+                throw new IOException("流已关闭");
+            }
+            
+            if (currentBlock >= totalBlocks) {
+                return null;
+            }
+            
+            FileBlock block = readFileBlock(filePath, currentBlock, blockSize);
+            currentBlock++;
+            
+            return block;
+        }
+        
+        public FileBlock readBlock(int blockNumber) throws IOException {
+            if (closed) {
+                throw new IOException("流已关闭");
+            }
+            
+            if (blockNumber < 0 || blockNumber >= totalBlocks) {
+                throw new IOException("块号超出范围: " + blockNumber);
+            }
+            
+            return readFileBlock(filePath, blockNumber, blockSize);
+        }
+        
+        public void skipToBlock(int blockNumber) {
+            if (blockNumber < 0) {
+                blockNumber = 0;
+            }
+            if (blockNumber > totalBlocks) {
+                blockNumber = totalBlocks;
+            }
+            this.currentBlock = blockNumber;
+        }
+        
+        public boolean hasNext() {
+            return currentBlock < totalBlocks;
+        }
+        
+        public int getCurrentBlock() {
+            return currentBlock;
+        }
+        
+        public int getTotalBlocks() {
+            return totalBlocks;
+        }
+        
+        public long getFileSize() {
+            return fileSize;
+        }
+        
+        public int getBlockSize() {
+            return blockSize;
+        }
+        
+        public String getFilePath() {
+            return filePath;
+        }
+        
+        @Override
+        public void close() throws IOException {
+            if (!closed && raf != null) {
+                raf.close();
+                closed = true;
+                logger.debug("FileStreamReader 已关闭: filePath=" + filePath);
+            }
+        }
+        
+        public void forEach(Consumer<FileBlock> consumer) throws IOException {
+            FileBlock block;
+            while ((block = readNextBlock()) != null) {
+                consumer.accept(block);
+            }
+        }
+    }
+    
+    public class FileStreamWriter implements Closeable {
+        private final String filePath;
+        private final long expectedFileSize;
+        private final int blockSize;
+        private final int totalBlocks;
+        private RandomAccessFile raf;
+        private final Set<Integer> receivedBlocks = ConcurrentHashMap.newKeySet();
+        private boolean closed = false;
+        
+        public FileStreamWriter(String filePath, long expectedFileSize, int blockSize) throws IOException {
+            this.filePath = filePath;
+            this.expectedFileSize = expectedFileSize;
+            this.blockSize = blockSize > 0 ? blockSize : defaultBlockSize;
+            this.totalBlocks = (int) Math.ceil((double) expectedFileSize / this.blockSize);
+            
+            File file = new File(filePath);
+            File parentDir = file.getParentFile();
+            if (parentDir != null && !parentDir.exists()) {
+                parentDir.mkdirs();
+            }
+            
+            this.raf = new RandomAccessFile(file, "rw");
+            
+            logger.debug("FileStreamWriter 创建成功: filePath=" + filePath + 
+                ", expectedFileSize=" + expectedFileSize + 
+                ", blockSize=" + this.blockSize + 
+                ", totalBlocks=" + totalBlocks);
+        }
+        
+        public void writeBlock(FileBlock block) throws IOException {
+            if (closed) {
+                throw new IOException("流已关闭");
+            }
+            
+            if (block == null) {
+                throw new IOException("块数据为空");
+            }
+            
+            if (receivedBlocks.contains(block.getBlockNumber())) {
+                logger.debug("块已存在，跳过写入: blockNumber=" + block.getBlockNumber());
+                return;
+            }
+            
+            writeFileBlock(filePath, block.getBlockNumber(), block.getData(), blockSize);
+            receivedBlocks.add(block.getBlockNumber());
+            
+            logger.trace("写入块成功: blockNumber=" + block.getBlockNumber() + 
+                ", size=" + block.getLength());
+        }
+        
+        public void writeBlock(int blockNumber, byte[] data) throws IOException {
+            FileBlock block = new FileBlock(blockNumber, data.length, data, 
+                (blockNumber + 1) * blockSize >= expectedFileSize);
+            writeBlock(block);
+        }
+        
+        public boolean isBlockReceived(int blockNumber) {
+            return receivedBlocks.contains(blockNumber);
+        }
+        
+        public int getReceivedBlockCount() {
+            return receivedBlocks.size();
+        }
+        
+        public int getTotalBlocks() {
+            return totalBlocks;
+        }
+        
+        public long getExpectedFileSize() {
+            return expectedFileSize;
+        }
+        
+        public int getBlockSize() {
+            return blockSize;
+        }
+        
+        public String getFilePath() {
+            return filePath;
+        }
+        
+        public int getProgress() {
+            if (totalBlocks == 0) {
+                return 0;
+            }
+            return (int) ((double) receivedBlocks.size() / totalBlocks * 100);
+        }
+        
+        public boolean isComplete() {
+            return receivedBlocks.size() >= totalBlocks;
+        }
+        
+        public Set<Integer> getMissingBlocks() {
+            Set<Integer> missing = new HashSet<>();
+            for (int i = 0; i < totalBlocks; i++) {
+                if (!receivedBlocks.contains(i)) {
+                    missing.add(i);
+                }
+            }
+            return missing;
+        }
+        
+        public int getNextMissingBlock() {
+            for (int i = 0; i < totalBlocks; i++) {
+                if (!receivedBlocks.contains(i)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+        
+        public void verifyFile() throws IOException {
+            close();
+            
+            File file = new File(filePath);
+            if (!file.exists()) {
+                throw new IOException("文件不存在: " + filePath);
+            }
+            
+            if (file.length() != expectedFileSize) {
+                throw new IOException("文件大小不匹配: 期望=" + expectedFileSize + 
+                    ", 实际=" + file.length());
+            }
+            
+            logger.info("文件验证通过: filePath=" + filePath + ", size=" + file.length());
+        }
+        
+        @Override
+        public void close() throws IOException {
+            if (!closed && raf != null) {
+                raf.close();
+                closed = true;
+                logger.debug("FileStreamWriter 已关闭: filePath=" + filePath);
+            }
+        }
+    }
+    
+    public NetworkTransferContext createNetworkTransferContext(
+            String transferId, 
+            String filePath, 
+            TransferDirection direction,
+            long fileSize,
+            int blockSize) throws IOException {
+        
+        return new NetworkTransferContext(
+            transferId, 
+            filePath, 
+            direction, 
+            fileSize, 
+            blockSize
+        );
+    }
+    
+    public class NetworkTransferContext {
+        private final String transferId;
+        private final String filePath;
+        private final TransferDirection direction;
+        private final long fileSize;
+        private final int blockSize;
+        private final int totalBlocks;
+        private FileStreamReader reader;
+        private FileStreamWriter writer;
+        private final Set<Integer> receivedBlocks = ConcurrentHashMap.newKeySet();
+        private final Set<Integer> ackedBlocks = ConcurrentHashMap.newKeySet();
+        private int lastAckedBlock = -1;
+        private long lastActivityTime;
+        private boolean paused = false;
+        private boolean cancelled = false;
+        
+        public NetworkTransferContext(String transferId, String filePath, 
+                                      TransferDirection direction,
+                                      long fileSize, int blockSize) throws IOException {
+            this.transferId = transferId;
+            this.filePath = filePath;
+            this.direction = direction;
+            this.fileSize = fileSize;
+            this.blockSize = blockSize > 0 ? blockSize : defaultBlockSize;
+            this.totalBlocks = (int) Math.ceil((double) fileSize / this.blockSize);
+            this.lastActivityTime = System.currentTimeMillis();
+            
+            if (direction == TransferDirection.SEND) {
+                this.reader = createFileStreamReader(filePath, this.blockSize);
+            } else {
+                this.writer = createFileStreamWriter(filePath, fileSize, this.blockSize);
+            }
+            
+            logger.info("NetworkTransferContext 创建成功: transferId=" + transferId + 
+                ", direction=" + direction + 
+                ", filePath=" + filePath + 
+                ", fileSize=" + fileSize);
+        }
+        
+        public FileStorageService.FileBlock getNextBlockToSend() throws IOException {
+            if (direction != TransferDirection.SEND || reader == null) {
+                return null;
+            }
+            
+            if (paused || cancelled) {
+                return null;
+            }
+            
+            int nextBlock = lastAckedBlock + 1;
+            while (nextBlock < totalBlocks && ackedBlocks.contains(nextBlock)) {
+                nextBlock++;
+            }
+            
+            if (nextBlock >= totalBlocks) {
+                return null;
+            }
+            
+            FileBlock block = reader.readBlock(nextBlock);
+            lastActivityTime = System.currentTimeMillis();
+            
+            return block;
+        }
+        
+        public void markBlockAcked(int blockNumber) {
+            ackedBlocks.add(blockNumber);
+            if (blockNumber > lastAckedBlock) {
+                lastAckedBlock = blockNumber;
+            }
+            lastActivityTime = System.currentTimeMillis();
+        }
+        
+        public void receiveBlock(FileBlock block) throws IOException {
+            if (direction != TransferDirection.RECEIVE || writer == null) {
+                return;
+            }
+            
+            if (paused || cancelled) {
+                return;
+            }
+            
+            writer.writeBlock(block);
+            receivedBlocks.add(block.getBlockNumber());
+            lastActivityTime = System.currentTimeMillis();
+        }
+        
+        public boolean isTransferComplete() {
+            if (direction == TransferDirection.SEND) {
+                return ackedBlocks.size() >= totalBlocks;
+            } else {
+                return receivedBlocks.size() >= totalBlocks;
+            }
+        }
+        
+        public int getProgress() {
+            if (direction == TransferDirection.SEND) {
+                return ackedBlocks.size() * 100 / Math.max(totalBlocks, 1);
+            } else {
+                return receivedBlocks.size() * 100 / Math.max(totalBlocks, 1);
+            }
+        }
+        
+        public long getTimeSinceLastActivity() {
+            return System.currentTimeMillis() - lastActivityTime;
+        }
+        
+        public void pause() {
+            this.paused = true;
+        }
+        
+        public void resume() {
+            this.paused = false;
+            this.lastActivityTime = System.currentTimeMillis();
+        }
+        
+        public void cancel() {
+            this.cancelled = true;
+            try {
+                close();
+            } catch (IOException e) {
+                logger.warn("关闭传输上下文时出错: " + e.getMessage());
+            }
+        }
+        
+        public void close() throws IOException {
+            if (reader != null) {
+                reader.close();
+            }
+            if (writer != null) {
+                writer.close();
+            }
+            logger.info("NetworkTransferContext 已关闭: transferId=" + transferId);
+        }
+        
+        public String getTransferId() {
+            return transferId;
+        }
+        
+        public String getFilePath() {
+            return filePath;
+        }
+        
+        public TransferDirection getDirection() {
+            return direction;
+        }
+        
+        public long getFileSize() {
+            return fileSize;
+        }
+        
+        public int getBlockSize() {
+            return blockSize;
+        }
+        
+        public int getTotalBlocks() {
+            return totalBlocks;
+        }
+        
+        public int getLastAckedBlock() {
+            return lastAckedBlock;
+        }
+        
+        public boolean isPaused() {
+            return paused;
+        }
+        
+        public boolean isCancelled() {
+            return cancelled;
+        }
+    }
+    
+    public enum TransferDirection {
+        SEND("发送"),
+        RECEIVE("接收");
+        
+        private final String description;
+        
+        TransferDirection(String description) {
+            this.description = description;
+        }
+        
+        public String getDescription() {
+            return description;
         }
     }
     

@@ -7,6 +7,7 @@ D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\serv
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\FileTransferSession.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\NettyServerHandler.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\NettyTcpServer.java
+D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\ServerFileBlockTransfer.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\TcpServer.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\UdpTransferService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\UdpTransferSession.java
