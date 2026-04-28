@@ -645,4 +645,12 @@ public class UdpTransferService {
     public boolean isRunning() {
         return running;
     }
+
+    public UdpTransferSession getSession(String sessionId) {
+        UdpTransferSession session = activeSessions.get(sessionId);
+        if (session == null) {
+            session = loadSessionFromDb(sessionId);
+        }
+        return session;
+    }
 }

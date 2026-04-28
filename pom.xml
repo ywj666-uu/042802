@@ -25,6 +25,7 @@
         <sqlite.version>3.42.0.0</sqlite.version>
         <h2.version>2.2.220</h2.version>
         <log4j.version>2.20.0</log4j.version>
+        <zxing.version>3.5.1</zxing.version>
     </properties>
 
     <dependencyManagement>
@@ -53,6 +54,16 @@
                 <groupId>org.apache.logging.log4j</groupId>
                 <artifactId>log4j-slf4j-impl</artifactId>
                 <version>${log4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.zxing</groupId>
+                <artifactId>core</artifactId>
+                <version>${zxing.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.zxing</groupId>
+                <artifactId>javase</artifactId>
+                <version>${zxing.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
