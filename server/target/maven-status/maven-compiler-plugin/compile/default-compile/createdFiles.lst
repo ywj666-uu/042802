@@ -11,6 +11,8 @@ com\distributed\server\ServerMain.class
 com\distributed\server\storage\dao\DiskQuotaDao.class
 com\distributed\server\network\FileTransferSession.class
 com\distributed\server\network\UdpTransferService.class
+com\distributed\server\manager\ChannelManager.class
+com\distributed\server\manager\TransactionCallback.class
 com\distributed\server\storage\dao\TransferSessionDao$TransferSession.class
 com\distributed\server\storage\dao\UserDao.class
 com\distributed\server\storage\dao\ShareLinkDao.class
@@ -24,5 +26,7 @@ com\distributed\server\network\TcpServer.class
 com\distributed\server\network\ClientHandler$1.class
 com\distributed\server\storage\dao\FileDao.class
 com\distributed\server\storage\DataSourceManager.class
+com\distributed\server\network\NettyTcpServer$1$1.class
+com\distributed\server\manager\TransactionTemplate.class
 com\distributed\server\storage\DataStorageManager.class
 com\distributed\server\network\ClientHandler.class

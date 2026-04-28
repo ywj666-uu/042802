@@ -1,6 +1,7 @@
 package com.distributed.server.service;
 
 import com.distributed.common.model.*;
+import com.distributed.server.manager.TransactionTemplate;
 import com.distributed.server.storage.dao.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -18,16 +19,19 @@ public class FileService {
     private final ShareLinkDao shareLinkDao;
     private final OperationLogDao logDao;
     private final DiskQuotaDao quotaDao;
+    private final TransactionTemplate transactionTemplate;
     private final String fileStorageDir;
 
     public FileService(FileDao fileDao, PermissionDao permissionDao, 
                         ShareLinkDao shareLinkDao, OperationLogDao logDao,
-                        DiskQuotaDao quotaDao, String fileStorageDir) {
+                        DiskQuotaDao quotaDao, TransactionTemplate transactionTemplate,
+                        String fileStorageDir) {
         this.fileDao = fileDao;
         this.permissionDao = permissionDao;
         this.shareLinkDao = shareLinkDao;
         this.logDao = logDao;
         this.quotaDao = quotaDao;
+        this.transactionTemplate = transactionTemplate;
         this.fileStorageDir = fileStorageDir;
         
         createStorageDirectory();
@@ -51,17 +55,21 @@ public class FileService {
             throw new Exception("磁盘空间不足");
         }
         
-        FileMetadata metadata = new FileMetadata();
-        metadata.setFileName(fileName);
-        metadata.setFilePath(filePath);
-        metadata.setFileSize(fileSize);
-        metadata.setOwnerId(ownerId);
-        metadata.setFileType(com.distributed.common.util.FileUtil.getFileExtension(fileName));
-        metadata.setCategory(com.distributed.common.util.FileUtil.getFileCategory(fileName));
-        
-        metadata = fileDao.createFile(metadata);
-        
-        quotaDao.updateUsedSpace(ownerId, fileSize);
+        FileMetadata metadata = transactionTemplate.execute(() -> {
+            FileMetadata meta = new FileMetadata();
+            meta.setFileName(fileName);
+            meta.setFilePath(filePath);
+            meta.setFileSize(fileSize);
+            meta.setOwnerId(ownerId);
+            meta.setFileType(com.distributed.common.util.FileUtil.getFileExtension(fileName));
+            meta.setCategory(com.distributed.common.util.FileUtil.getFileCategory(fileName));
+            
+            meta = fileDao.createFile(meta);
+            
+            quotaDao.updateUsedSpace(ownerId, fileSize);
+            
+            return meta;
+        });
         
         logOperation(ownerId, OperationType.UPLOAD_FILE, fileName, metadata.getFileId(), true, null);
         
@@ -128,9 +136,11 @@ public class FileService {
             file.delete();
         }
 
-        quotaDao.updateUsedSpace(metadata.getOwnerId(), -metadata.getFileSize());
-        
-        fileDao.delete(fileId);
+        transactionTemplate.execute(() -> {
+            quotaDao.updateUsedSpace(metadata.getOwnerId(), -metadata.getFileSize());
+            fileDao.delete(fileId);
+            return null;
+        });
         
         logOperation(user.getUserId(), OperationType.DELETE_FILE, 
             metadata.getFileName(), fileId, true, null);

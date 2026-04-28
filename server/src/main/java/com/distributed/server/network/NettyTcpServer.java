@@ -3,6 +3,7 @@ package com.distributed.server.network;
 import com.distributed.common.codec.NettyMessageDecoder;
 import com.distributed.common.codec.NettyMessageEncoder;
 import com.distributed.server.config.NettyServerConfig;
+import com.distributed.server.manager.ChannelManager;
 import com.distributed.server.service.*;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.*;
@@ -24,6 +25,7 @@ public class NettyTcpServer {
     private final QuotaService quotaService;
     private final LogService logService;
     private final UdpTransferService udpTransferService;
+    private final ChannelManager channelManager;
     
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
@@ -39,6 +41,7 @@ public class NettyTcpServer {
         this.quotaService = quotaService;
         this.logService = logService;
         this.udpTransferService = udpTransferService;
+        this.channelManager = ChannelManager.getInstance();
     }
 
     public void start() throws InterruptedException {
@@ -68,9 +71,31 @@ public class NettyTcpServer {
                         pipeline.addLast("messageDecoder", new NettyMessageDecoder());
                         pipeline.addLast("messageEncoder", new NettyMessageEncoder());
                         
+                        pipeline.addLast("connectionHandler", new ChannelInboundHandlerAdapter() {
+                            @Override
+                            public void channelActive(ChannelHandlerContext ctx) throws Exception {
+                                try {
+                                    channelManager.addChannel(ctx.channel());
+                                } catch (Exception e) {
+                                    logger.warn("添加通道失败: " + e.getMessage());
+                                }
+                                super.channelActive(ctx);
+                            }
+                            
+                            @Override
+                            public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                                try {
+                                    channelManager.removeChannel(ctx.channel());
+                                } catch (Exception e) {
+                                    logger.warn("移除通道失败: " + e.getMessage());
+                                }
+                                super.channelInactive(ctx);
+                            }
+                        });
+                        
                         pipeline.addLast("serverHandler", new NettyServerHandler(
                             authService, fileService, quotaService, logService, 
-                            udpTransferService, config
+                            udpTransferService, config, channelManager
                         ));
                     }
                 });
@@ -92,6 +117,10 @@ public class NettyTcpServer {
 
     public void stop() {
         running = false;
+        
+        if (channelManager != null) {
+            channelManager.shutdown();
+        }
         
         if (serverChannel != null) {
             serverChannel.close();

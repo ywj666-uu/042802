@@ -1,6 +1,8 @@
 package com.distributed.server;
 
 import com.distributed.server.config.NettyServerConfig;
+import com.distributed.server.manager.ChannelManager;
+import com.distributed.server.manager.TransactionTemplate;
 import com.distributed.server.network.NettyTcpServer;
 import com.distributed.server.network.UdpTransferService;
 import com.distributed.server.service.*;
@@ -20,6 +22,7 @@ public class ServerMain {
     private static UdpTransferService udpTransferService;
     private static NettyServerConfig config;
     private static DataSourceManager dataSourceManager;
+    private static TransactionTemplate transactionTemplate;
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
     private static volatile boolean running = true;
 
@@ -36,6 +39,7 @@ public class ServerMain {
             createDirectories();
 
             dataSourceManager = DataSourceManager.getInstance();
+            transactionTemplate = new TransactionTemplate(dataSourceManager);
             
             UserDao userDao = new UserDao(dataSourceManager);
             FileDao fileDao = new FileDao(dataSourceManager);
@@ -48,7 +52,7 @@ public class ServerMain {
             AuthService authService = new AuthService(userDao, quotaDao, logDao, config);
             FileService fileService = new FileService(
                 fileDao, permissionDao, shareLinkDao, logDao, 
-                quotaDao, config.getFileStorageDirectory()
+                quotaDao, transactionTemplate, config.getFileStorageDirectory()
             );
             QuotaService quotaService = new QuotaService(quotaDao, logDao);
             LogService logService = new LogService(logDao);

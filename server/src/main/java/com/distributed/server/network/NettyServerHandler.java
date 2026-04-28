@@ -4,7 +4,9 @@ import com.distributed.common.model.*;
 import com.distributed.common.protocol.MessageType;
 import com.distributed.common.protocol.NettyMessage;
 import com.distributed.server.config.NettyServerConfig;
+import com.distributed.server.manager.ChannelManager;
 import com.distributed.server.service.*;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import org.apache.logging.log4j.LogManager;
@@ -21,23 +23,28 @@ public class NettyServerHandler extends SimpleChannelInboundHandler<NettyMessage
     private final LogService logService;
     private final UdpTransferService udpTransferService;
     private final NettyServerConfig config;
+    private final ChannelManager channelManager;
     
     private User currentUser;
     private String clientAddress;
+    private Channel channel;
 
     public NettyServerHandler(AuthService authService, FileService fileService,
                                QuotaService quotaService, LogService logService,
-                               UdpTransferService udpTransferService, NettyServerConfig config) {
+                               UdpTransferService udpTransferService, NettyServerConfig config,
+                               ChannelManager channelManager) {
         this.authService = authService;
         this.fileService = fileService;
         this.quotaService = quotaService;
         this.logService = logService;
         this.udpTransferService = udpTransferService;
         this.config = config;
+        this.channelManager = channelManager;
     }
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) {
+        this.channel = ctx.channel();
         clientAddress = ctx.channel().remoteAddress().toString();
         logger.info("新客户端连接: " + clientAddress);
     }
@@ -46,7 +53,9 @@ public class NettyServerHandler extends SimpleChannelInboundHandler<NettyMessage
     public void channelInactive(ChannelHandlerContext ctx) {
         logger.info("客户端断开连接: " + clientAddress);
         if (currentUser != null) {
+            channelManager.unbindUser(channel);
             authService.logout(currentUser.getUserId());
+            currentUser = null;
         }
     }
 
@@ -127,10 +136,16 @@ public class NettyServerHandler extends SimpleChannelInboundHandler<NettyMessage
         
         if (user != null) {
             currentUser = user;
+            
+            channelManager.bindUser(channel, user);
+            
             NettyMessage response = NettyMessage.createResponse(message, true, user);
             response.addHeader("userId", user.getUserId());
             response.addHeader("role", user.getRole().name());
             logger.info("用户登录成功: " + username);
+            
+            broadcastUserOnline(user);
+            
             return response;
         } else {
             throw new Exception("用户名或密码错误");
@@ -139,8 +154,12 @@ public class NettyServerHandler extends SimpleChannelInboundHandler<NettyMessage
 
     private NettyMessage handleLogout(NettyMessage message) {
         if (currentUser != null) {
+            channelManager.unbindUser(channel);
             authService.logout(currentUser.getUserId());
             logger.info("用户登出: " + currentUser.getUsername());
+            
+            broadcastUserOffline(currentUser);
+            
             currentUser = null;
         }
         return NettyMessage.createResponse(message, true, null);
@@ -150,6 +169,7 @@ public class NettyServerHandler extends SimpleChannelInboundHandler<NettyMessage
         NettyMessage response = NettyMessage.createResponse(message, true, "PONG");
         if (currentUser != null) {
             response.addHeader("userId", currentUser.getUserId());
+            response.addHeader("onlineCount", channelManager.getOnlineUserCount());
         }
         return response;
     }
@@ -449,5 +469,47 @@ public class NettyServerHandler extends SimpleChannelInboundHandler<NettyMessage
         fileService.setFilePermission(fileId, targetUserId, permissionType, currentUser);
         
         return NettyMessage.createResponse(message, true, null);
+    }
+
+    private void broadcastUserOnline(User user) {
+        try {
+            NettyMessage notification = new NettyMessage(MessageType.USER_ONLINE_NOTIFICATION);
+            notification.addHeader("userId", user.getUserId());
+            notification.addHeader("username", user.getUsername());
+            notification.addHeader("timestamp", System.currentTimeMillis());
+            
+            Map<String, Object> notifyData = new HashMap<>();
+            notifyData.put("userId", user.getUserId());
+            notifyData.put("username", user.getUsername());
+            notifyData.put("onlineCount", channelManager.getOnlineUserCount());
+            notification.setBody(notifyData);
+            
+            channelManager.sendToAllExcept(user.getUserId(), notification);
+            logger.debug("已广播用户上线通知: " + user.getUsername());
+            
+        } catch (Exception e) {
+            logger.warn("广播用户上线通知失败: " + e.getMessage());
+        }
+    }
+
+    private void broadcastUserOffline(User user) {
+        try {
+            NettyMessage notification = new NettyMessage(MessageType.USER_OFFLINE_NOTIFICATION);
+            notification.addHeader("userId", user.getUserId());
+            notification.addHeader("username", user.getUsername());
+            notification.addHeader("timestamp", System.currentTimeMillis());
+            
+            Map<String, Object> notifyData = new HashMap<>();
+            notifyData.put("userId", user.getUserId());
+            notifyData.put("username", user.getUsername());
+            notifyData.put("onlineCount", channelManager.getOnlineUserCount());
+            notification.setBody(notifyData);
+            
+            channelManager.sendToAllExcept(user.getUserId(), notification);
+            logger.debug("已广播用户下线通知: " + user.getUsername());
+            
+        } catch (Exception e) {
+            logger.warn("广播用户下线通知失败: " + e.getMessage());
+        }
     }
 }

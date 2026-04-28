@@ -59,5 +59,9 @@ public enum MessageType {
     PING,
     PONG,
     
+    USER_ONLINE_NOTIFICATION,
+    USER_OFFLINE_NOTIFICATION,
+    FILE_UPDATE_NOTIFICATION,
+    
     ERROR
 }
