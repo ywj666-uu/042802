@@ -164,7 +164,12 @@ public class ClientHandler implements Runnable {
         String username = (String) params.get("username");
         String password = (String) params.get("password");
 
-        User user = authService.login(username, password);
+        User user = null;
+        try {
+            user = authService.login(username, password);
+        } catch (Exception e) {
+            System.err.println("登录失败: " + e.getMessage());
+        }
         
         ProtocolMessage response = new ProtocolMessage(MessageType.LOGIN_RESPONSE);
         response.setRequestId(message.getRequestId());
@@ -485,7 +490,7 @@ public class ClientHandler implements Runnable {
         
         List<FileMetadata> files;
         if (currentUser.isAdmin()) {
-            files = fileService.getAllFiles(currentUser);
+            files = fileService.getAllFiles();
         } else {
             files = fileService.getUserFiles(currentUser.getUserId());
         }
@@ -508,9 +513,17 @@ public class ClientHandler implements Runnable {
         
         if (categoryStr != null && !categoryStr.isEmpty()) {
             FileCategory category = FileCategory.valueOf(categoryStr);
-            files = fileService.searchFilesByCategory(category, currentUser);
+            if (currentUser.isAdmin()) {
+                files = fileService.searchFilesByCategory(category);
+            } else {
+                files = fileService.searchFilesByCategory(category, currentUser.getUserId());
+            }
         } else {
-            files = fileService.searchFiles(keyword, currentUser);
+            if (currentUser.isAdmin()) {
+                files = fileService.searchFiles(keyword);
+            } else {
+                files = fileService.searchFiles(keyword, currentUser.getUserId());
+            }
         }
         
         ProtocolMessage response = new ProtocolMessage(MessageType.FILE_SEARCH_RESPONSE);
@@ -643,18 +656,18 @@ public class ClientHandler implements Runnable {
         Map<String, Object> params = message.getParameters();
         String shareCode = (String) params.get("shareCode");
         
-        ShareLink shareLink = fileService.getShareLinkByCode(shareCode);
+        FileMetadata metadata = fileService.getFileByShareCode(shareCode);
         
         ProtocolMessage response = new ProtocolMessage(MessageType.GET_SHARE_FILE_RESPONSE);
         response.setRequestId(message.getRequestId());
         
-        if (shareLink != null) {
-            FileMetadata metadata = fileService.getFileMetadata(shareLink.getFileId());
+        if (metadata != null) {
             response.setSuccess(true);
             response.setData(metadata);
             
             Map<String, Object> respParams = new HashMap<>();
-            respParams.put("shareLink", shareLink);
+            respParams.put("fileId", metadata.getFileId());
+            respParams.put("fileName", metadata.getFileName());
             response.setParameters(respParams);
         } else {
             response.setSuccess(false);

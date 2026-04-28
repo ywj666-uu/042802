@@ -1,59 +1,71 @@
 package com.distributed.server.service;
 
 import com.distributed.common.model.*;
-import com.distributed.common.util.FileUtil;
-import com.distributed.common.util.IdGenerator;
-import com.distributed.server.config.ServerConfig;
-import com.distributed.server.storage.DataStorageManager;
+import com.distributed.server.storage.dao.*;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
-import java.io.*;
-import java.time.LocalDateTime;
-import java.util.*;
-import java.util.stream.Collectors;
+import java.io.File;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Optional;
 
 public class FileService {
-    private final DataStorageManager storageManager;
-    private final ServerConfig config;
+    private static final Logger logger = LogManager.getLogger(FileService.class);
+    
+    private final FileDao fileDao;
+    private final PermissionDao permissionDao;
+    private final ShareLinkDao shareLinkDao;
+    private final OperationLogDao logDao;
+    private final DiskQuotaDao quotaDao;
     private final String fileStorageDir;
 
-    public FileService(DataStorageManager storageManager, ServerConfig config) {
-        this.storageManager = storageManager;
-        this.config = config;
-        this.fileStorageDir = config.getFileStorageDirectory();
-        createDirectory();
+    public FileService(FileDao fileDao, PermissionDao permissionDao, 
+                        ShareLinkDao shareLinkDao, OperationLogDao logDao,
+                        DiskQuotaDao quotaDao, String fileStorageDir) {
+        this.fileDao = fileDao;
+        this.permissionDao = permissionDao;
+        this.shareLinkDao = shareLinkDao;
+        this.logDao = logDao;
+        this.quotaDao = quotaDao;
+        this.fileStorageDir = fileStorageDir;
+        
+        createStorageDirectory();
     }
 
-    private void createDirectory() {
+    private void createStorageDirectory() {
         File dir = new File(fileStorageDir);
         if (!dir.exists()) {
             dir.mkdirs();
         }
     }
 
-    public FileMetadata uploadFile(String fileName, long fileSize, String ownerId) throws IOException {
-        User user = storageManager.getUserById(ownerId);
-        if (user == null) {
-            throw new IOException("用户不存在");
-        }
-
-        if (!storageManager.hasEnoughSpace(ownerId, fileSize)) {
-            throw new IOException("磁盘空间不足");
-        }
-
+    public FileMetadata uploadFile(String fileName, long fileSize, String ownerId) throws Exception {
         String userDir = fileStorageDir + File.separator + ownerId;
-        File dir = new File(userDir);
-        if (!dir.exists()) {
-            dir.mkdirs();
-        }
-
+        new File(userDir).mkdirs();
+        
         String uniqueFileName = generateUniqueFileName(userDir, fileName);
         String filePath = userDir + File.separator + uniqueFileName;
-
-        FileMetadata metadata = storageManager.createFileMetadata(fileName, filePath, fileSize, ownerId);
         
-        storageManager.updateUsedSpace(ownerId, fileSize);
+        if (!quotaDao.hasEnoughSpace(ownerId, fileSize)) {
+            throw new Exception("磁盘空间不足");
+        }
         
-        logOperation(user, OperationType.UPLOAD_FILE, fileName, metadata.getFileId(), true, null);
+        FileMetadata metadata = new FileMetadata();
+        metadata.setFileName(fileName);
+        metadata.setFilePath(filePath);
+        metadata.setFileSize(fileSize);
+        metadata.setOwnerId(ownerId);
+        metadata.setFileType(com.distributed.common.util.FileUtil.getFileExtension(fileName));
+        metadata.setCategory(com.distributed.common.util.FileUtil.getFileCategory(fileName));
+        
+        metadata = fileDao.createFile(metadata);
+        
+        quotaDao.updateUsedSpace(ownerId, fileSize);
+        
+        logOperation(ownerId, OperationType.UPLOAD_FILE, fileName, metadata.getFileId(), true, null);
+        
+        logger.info("文件上传成功: " + fileName + ", 大小: " + fileSize);
         
         return metadata;
     }
@@ -76,34 +88,39 @@ public class FileService {
         return testName;
     }
 
-    public File getFileForDownload(String fileId, User user) throws IOException {
-        FileMetadata metadata = storageManager.getFileById(fileId);
-        if (metadata == null) {
-            throw new IOException("文件不存在");
+    public File getFileForDownload(String fileId, User user) throws Exception {
+        Optional<FileMetadata> metadataOpt = fileDao.findById(fileId);
+        if (metadataOpt.isEmpty()) {
+            throw new Exception("文件不存在");
         }
-
-        if (!storageManager.canRead(fileId, user.getUserId(), user)) {
-            throw new IOException("没有权限访问此文件");
+        
+        FileMetadata metadata = metadataOpt.get();
+        
+        if (!canRead(fileId, user)) {
+            throw new Exception("没有权限访问此文件");
         }
 
         File file = new File(metadata.getFilePath());
         if (!file.exists()) {
-            throw new IOException("文件已被删除");
+            throw new Exception("文件已被删除");
         }
 
-        logOperation(user, OperationType.DOWNLOAD_FILE, metadata.getFileName(), fileId, true, null);
+        logOperation(user.getUserId(), OperationType.DOWNLOAD_FILE, 
+            metadata.getFileName(), fileId, true, null);
         
         return file;
     }
 
-    public boolean deleteFile(String fileId, User user) throws IOException {
-        FileMetadata metadata = storageManager.getFileById(fileId);
-        if (metadata == null) {
+    public boolean deleteFile(String fileId, User user) throws Exception {
+        Optional<FileMetadata> metadataOpt = fileDao.findById(fileId);
+        if (metadataOpt.isEmpty()) {
             return false;
         }
-
-        if (!storageManager.canWrite(fileId, user.getUserId(), user)) {
-            throw new IOException("没有权限删除此文件");
+        
+        FileMetadata metadata = metadataOpt.get();
+        
+        if (!canWrite(fileId, user)) {
+            throw new Exception("没有权限删除此文件");
         }
 
         File file = new File(metadata.getFilePath());
@@ -111,204 +128,248 @@ public class FileService {
             file.delete();
         }
 
-        storageManager.updateUsedSpace(metadata.getOwnerId(), -metadata.getFileSize());
+        quotaDao.updateUsedSpace(metadata.getOwnerId(), -metadata.getFileSize());
         
-        storageManager.deleteFile(fileId);
+        fileDao.delete(fileId);
         
-        logOperation(user, OperationType.DELETE_FILE, metadata.getFileName(), fileId, true, null);
+        logOperation(user.getUserId(), OperationType.DELETE_FILE, 
+            metadata.getFileName(), fileId, true, null);
+        
+        logger.info("文件删除成功: " + metadata.getFileName());
         
         return true;
     }
 
-    public boolean renameFile(String fileId, String newName, User user) throws IOException {
-        FileMetadata metadata = storageManager.getFileById(fileId);
-        if (metadata == null) {
+    public boolean renameFile(String fileId, String newName, User user) throws Exception {
+        Optional<FileMetadata> metadataOpt = fileDao.findById(fileId);
+        if (metadataOpt.isEmpty()) {
             return false;
         }
-
-        if (!storageManager.canWrite(fileId, user.getUserId(), user)) {
-            throw new IOException("没有权限重命名此文件");
+        
+        FileMetadata metadata = metadataOpt.get();
+        
+        if (!canWrite(fileId, user)) {
+            throw new Exception("没有权限重命名此文件");
         }
 
         String oldName = metadata.getFileName();
         metadata.setFileName(newName);
-        metadata.setFileType(FileUtil.getFileExtension(newName));
-        metadata.setCategory(FileUtil.getFileCategory(newName));
-        metadata.setLastModifyTime(LocalDateTime.now());
+        metadata.setFileType(com.distributed.common.util.FileUtil.getFileExtension(newName));
+        metadata.setCategory(com.distributed.common.util.FileUtil.getFileCategory(newName));
         
-        storageManager.updateFileMetadata(metadata);
+        fileDao.update(metadata);
         
-        logOperation(user, OperationType.RENAME_FILE, oldName + " -> " + newName, fileId, true, null);
+        logOperation(user.getUserId(), OperationType.RENAME_FILE, 
+            oldName + " -> " + newName, fileId, true, null);
+        
+        logger.info("文件重命名成功: " + oldName + " -> " + newName);
         
         return true;
     }
 
-    public List<FileMetadata> getUserFiles(String userId) {
-        return storageManager.getFilesByOwner(userId);
+    public List<FileMetadata> getUserFiles(String ownerId) throws SQLException {
+        return fileDao.findByOwnerId(ownerId);
     }
 
-    public List<FileMetadata> getAllFiles(User user) {
-        if (user.isAdmin()) {
-            return storageManager.getAllFiles();
-        }
-        return getUserFiles(user.getUserId());
+    public List<FileMetadata> getAllFiles() throws SQLException {
+        return fileDao.findAll();
     }
 
-    public List<FileMetadata> searchFiles(String keyword, User user) {
-        List<FileMetadata> allFiles;
-        if (user.isAdmin()) {
-            allFiles = storageManager.getAllFiles();
-        } else {
-            allFiles = getUserFiles(user.getUserId());
+    public List<FileMetadata> searchFiles(String keyword) throws SQLException {
+        if (keyword == null || keyword.isEmpty()) {
+            return fileDao.findAll();
         }
-
-        if (keyword == null || keyword.trim().isEmpty()) {
-            return allFiles;
-        }
-
-        String lowerKeyword = keyword.toLowerCase();
-        return allFiles.stream()
-            .filter(f -> f.getFileName().toLowerCase().contains(lowerKeyword) ||
-                        (f.getDescription() != null && f.getDescription().toLowerCase().contains(lowerKeyword)))
-            .collect(Collectors.toList());
+        return fileDao.searchByName(keyword);
     }
 
-    public List<FileMetadata> searchFilesByCategory(FileCategory category, User user) {
-        List<FileMetadata> allFiles;
-        if (user.isAdmin()) {
-            allFiles = storageManager.getAllFiles();
-        } else {
-            allFiles = getUserFiles(user.getUserId());
-        }
-
-        return allFiles.stream()
-            .filter(f -> f.getCategory() == category)
-            .collect(Collectors.toList());
-    }
-
-    public ShareLink createShareLink(String fileId, User user, int maxDownloads) throws IOException {
-        FileMetadata metadata = storageManager.getFileById(fileId);
-        if (metadata == null) {
-            throw new IOException("文件不存在");
-        }
-
-        if (!metadata.getOwnerId().equals(user.getUserId()) && !user.isAdmin()) {
-            throw new IOException("没有权限分享此文件");
-        }
-
-        ShareLink link = storageManager.createShareLink(fileId, user.getUserId(), maxDownloads);
+    public List<FileMetadata> searchFiles(String keyword, String ownerId) throws SQLException {
+        List<FileMetadata> files = fileDao.findByOwnerId(ownerId);
         
-        logOperation(user, OperationType.CREATE_SHARE_LINK, metadata.getFileName(), fileId, true, 
-            "分享码: " + link.getShareCode());
+        if (keyword == null || keyword.isEmpty()) {
+            return files;
+        }
+        
+        String lowerKeyword = keyword.toLowerCase();
+        files.removeIf(f -> !f.getFileName().toLowerCase().contains(lowerKeyword));
+        return files;
+    }
+
+    public List<FileMetadata> searchFilesByCategory(FileCategory category) throws SQLException {
+        return fileDao.findByCategory(category);
+    }
+
+    public List<FileMetadata> searchFilesByCategory(FileCategory category, String ownerId) throws SQLException {
+        List<FileMetadata> files = fileDao.findByOwnerId(ownerId);
+        files.removeIf(f -> f.getCategory() != category);
+        return files;
+    }
+
+    public ShareLink createShareLink(String fileId, User creator, int maxDownloads) throws Exception {
+        Optional<FileMetadata> metadataOpt = fileDao.findById(fileId);
+        if (metadataOpt.isEmpty()) {
+            throw new Exception("文件不存在");
+        }
+        
+        FileMetadata metadata = metadataOpt.get();
+        
+        if (!metadata.getOwnerId().equals(creator.getUserId()) && !creator.isAdmin()) {
+            throw new Exception("没有权限分享此文件");
+        }
+        
+        ShareLink link = new ShareLink();
+        link.setFileId(fileId);
+        link.setCreatorId(creator.getUserId());
+        link.setMaxDownloads(maxDownloads);
+        
+        link = shareLinkDao.createShareLink(link);
+        
+        logOperation(creator.getUserId(), OperationType.CREATE_SHARE_LINK, 
+            metadata.getFileName(), fileId, true, "分享码: " + link.getShareCode());
+        
+        logger.info("分享链接创建成功: fileId=" + fileId + ", code=" + link.getShareCode());
         
         return link;
     }
 
-    public boolean deleteShareLink(String linkId, User user) {
-        ShareLink link = storageManager.getShareLinkById(linkId);
-        if (link == null) {
+    public boolean deleteShareLink(String linkId, User user) throws Exception {
+        Optional<ShareLink> linkOpt = shareLinkDao.findById(linkId);
+        if (linkOpt.isEmpty()) {
             return false;
         }
-
-        if (!link.getCreatorId().equals(user.getUserId()) && !user.isAdmin()) {
-            return false;
-        }
-
-        FileMetadata metadata = storageManager.getFileById(link.getFileId());
-        String fileName = metadata != null ? metadata.getFileName() : "未知文件";
         
-        boolean result = storageManager.deleteShareLink(linkId);
+        ShareLink link = linkOpt.get();
+        
+        if (!link.getCreatorId().equals(user.getUserId()) && !user.isAdmin()) {
+            throw new Exception("没有权限删除此分享链接");
+        }
+        
+        boolean result = shareLinkDao.delete(linkId);
         
         if (result) {
-            logOperation(user, OperationType.DELETE_SHARE_LINK, fileName, link.getFileId(), true, null);
+            Optional<FileMetadata> metadataOpt = fileDao.findById(link.getFileId());
+            String fileName = metadataOpt.map(FileMetadata::getFileName).orElse("未知文件");
+            
+            logOperation(user.getUserId(), OperationType.DELETE_SHARE_LINK, 
+                fileName, link.getFileId(), true, null);
+            
+            logger.info("分享链接删除成功: linkId=" + linkId);
         }
         
         return result;
     }
 
-    public ShareLink getShareLinkByCode(String shareCode) {
-        return storageManager.getShareLinkByCode(shareCode);
-    }
-
-    public File getFileFromShareLink(ShareLink link, User requestUser) throws IOException {
-        if (link == null) {
-            throw new IOException("无效的分享链接");
+    public FileMetadata getFileByShareCode(String shareCode) throws Exception {
+        Optional<ShareLink> linkOpt = shareLinkDao.findByShareCode(shareCode);
+        if (linkOpt.isEmpty()) {
+            throw new Exception("无效的分享链接或已过期");
         }
-
-        if (!link.isActive() || link.isExpired() || link.hasReachedMaxDownloads()) {
-            throw new IOException("分享链接已失效");
-        }
-
-        FileMetadata metadata = storageManager.getFileById(link.getFileId());
-        if (metadata == null) {
-            throw new IOException("文件不存在");
-        }
-
-        File file = new File(metadata.getFilePath());
-        if (!file.exists()) {
-            throw new IOException("文件已被删除");
-        }
-
-        storageManager.incrementShareLinkDownload(link.getLinkId());
         
-        return file;
+        ShareLink link = linkOpt.get();
+        Optional<FileMetadata> metadataOpt = fileDao.findById(link.getFileId());
+        
+        if (metadataOpt.isEmpty()) {
+            throw new Exception("文件不存在");
+        }
+        
+        return metadataOpt.get();
     }
 
-    public void setFilePermission(String fileId, String targetUserId, PermissionType type, User operator) throws IOException {
-        FileMetadata metadata = storageManager.getFileById(fileId);
-        if (metadata == null) {
-            throw new IOException("文件不存在");
+    public void setFilePermission(String fileId, String targetUserId, 
+                                   PermissionType type, User operator) throws Exception {
+        Optional<FileMetadata> metadataOpt = fileDao.findById(fileId);
+        if (metadataOpt.isEmpty()) {
+            throw new Exception("文件不存在");
         }
-
+        
+        FileMetadata metadata = metadataOpt.get();
+        
         if (!metadata.getOwnerId().equals(operator.getUserId()) && !operator.isAdmin()) {
-            throw new IOException("没有权限修改此文件的权限");
+            throw new Exception("没有权限修改此文件的权限");
         }
-
-        User targetUser = storageManager.getUserById(targetUserId);
-        if (targetUser == null) {
-            throw new IOException("目标用户不存在");
-        }
-
+        
         Permission permission = new Permission();
-        permission.setPermissionId(IdGenerator.generateId());
         permission.setFileId(fileId);
         permission.setUserId(targetUserId);
         permission.setType(type);
         
-        storageManager.addPermission(permission);
+        permissionDao.createPermission(permission);
         
-        logOperation(operator, OperationType.MODIFY_PERMISSION, 
-            metadata.getFileName() + " -> " + targetUser.getUsername() + "(" + type.getDescription() + ")", 
+        logOperation(operator.getUserId(), OperationType.MODIFY_PERMISSION, 
+            metadata.getFileName() + " -> " + targetUserId + "(" + type.getDescription() + ")", 
             fileId, true, null);
+        
+        logger.info("文件权限修改成功: fileId=" + fileId + 
+            ", userId=" + targetUserId + ", type=" + type);
     }
 
-    public List<Permission> getFilePermissions(String fileId, User user) throws IOException {
-        FileMetadata metadata = storageManager.getFileById(fileId);
-        if (metadata == null) {
-            throw new IOException("文件不存在");
+    public boolean canRead(String fileId, User user) throws SQLException {
+        return canRead(fileId, user.getUserId(), user.isAdmin());
+    }
+
+    public boolean canRead(String fileId, String userId) throws SQLException {
+        return canRead(fileId, userId, false);
+    }
+
+    private boolean canRead(String fileId, String userId, boolean isAdmin) throws SQLException {
+        if (isAdmin) {
+            return true;
         }
-
-        if (!metadata.getOwnerId().equals(user.getUserId()) && !user.isAdmin()) {
-            throw new IOException("没有权限查看此文件的权限");
+        
+        Optional<FileMetadata> metadataOpt = fileDao.findById(fileId);
+        if (metadataOpt.isEmpty()) {
+            return false;
         }
-
-        return storageManager.getFilePermissions(fileId);
+        
+        FileMetadata metadata = metadataOpt.get();
+        
+        if (metadata.getOwnerId().equals(userId)) {
+            return true;
+        }
+        
+        if (metadata.isPublic()) {
+            return true;
+        }
+        
+        return permissionDao.canRead(fileId, userId);
     }
 
-    public FileMetadata getFileMetadata(String fileId) {
-        return storageManager.getFileById(fileId);
+    public boolean canWrite(String fileId, User user) throws SQLException {
+        if (user.isAdmin()) {
+            return true;
+        }
+        
+        Optional<FileMetadata> metadataOpt = fileDao.findById(fileId);
+        if (metadataOpt.isEmpty()) {
+            return false;
+        }
+        
+        FileMetadata metadata = metadataOpt.get();
+        
+        if (metadata.getOwnerId().equals(user.getUserId())) {
+            return true;
+        }
+        
+        return permissionDao.canWrite(fileId, user.getUserId());
     }
 
-    private void logOperation(User user, OperationType type, String fileName, String fileId, boolean success, String errorMsg) {
-        OperationLog log = new OperationLog();
-        log.setUserId(user.getUserId());
-        log.setUsername(user.getUsername());
-        log.setOperationType(type);
-        log.setTargetFileId(fileId);
-        log.setTargetFileName(fileName);
-        log.setSuccess(success);
-        log.setErrorMessage(errorMsg);
-        log.setDescription(type.getDescription() + ": " + fileName);
-        storageManager.addOperationLog(log);
+    public FileMetadata getFileMetadata(String fileId) throws SQLException {
+        return fileDao.findById(fileId).orElse(null);
+    }
+
+    private void logOperation(String userId, OperationType type, 
+                               String fileName, String fileId, boolean success, String errorMsg) {
+        try {
+            OperationLog log = new OperationLog();
+            log.setUserId(userId);
+            log.setOperationType(type);
+            log.setTargetFileId(fileId);
+            log.setTargetFileName(fileName);
+            log.setSuccess(success);
+            log.setErrorMessage(errorMsg);
+            log.setDescription(type.getDescription() + ": " + fileName);
+            logDao.createLog(log);
+        } catch (SQLException e) {
+            logger.error("记录操作日志失败", e);
+        }
     }
 }

@@ -2,55 +2,51 @@ package com.distributed.server.service;
 
 import com.distributed.common.model.OperationLog;
 import com.distributed.common.model.User;
-import com.distributed.server.storage.DataStorageManager;
+import com.distributed.server.storage.dao.OperationLogDao;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
+import java.sql.SQLException;
 import java.util.List;
 
 public class LogService {
-    private final DataStorageManager storageManager;
+    private static final Logger logger = LogManager.getLogger(LogService.class);
+    
+    private final OperationLogDao logDao;
 
-    public LogService(DataStorageManager storageManager) {
-        this.storageManager = storageManager;
+    public LogService(OperationLogDao logDao) {
+        this.logDao = logDao;
     }
 
-    public List<OperationLog> getUserLogs(String userId) {
-        return storageManager.getOperationLogsByUser(userId);
+    public List<OperationLog> getUserLogs(String userId) throws SQLException {
+        return logDao.findByUserId(userId);
     }
 
     public List<OperationLog> getAllLogs(User operator) throws Exception {
         if (!operator.isAdmin()) {
             throw new Exception("只有管理员可以查看所有日志");
         }
-        return storageManager.getAllOperationLogs();
+        return logDao.findAll(1000);
     }
 
-    public List<OperationLog> filterLogs(User operator, String userId, String operationType, Boolean success) throws Exception {
-        List<OperationLog> logs;
+    public List<OperationLog> filterLogs(User operator, String userId, 
+                                          String operationType, Boolean success) throws Exception {
+        if (!operator.isAdmin() && userId != null && !userId.equals(operator.getUserId())) {
+            throw new Exception("只有管理员可以查看其他用户的日志");
+        }
         
-        if (operator.isAdmin()) {
-            logs = storageManager.getAllOperationLogs();
-        } else {
-            logs = storageManager.getOperationLogsByUser(operator.getUserId());
+        if (!operator.isAdmin()) {
+            userId = operator.getUserId();
         }
+        
+        return logDao.filterLogs(userId, operationType, success);
+    }
 
-        java.util.List<OperationLog> filteredLogs = new java.util.ArrayList<>(logs);
-
-        if (userId != null && !userId.isEmpty()) {
-            filteredLogs.removeIf(log -> !log.getUserId().equals(userId));
+    public void logOperation(OperationLog log) {
+        try {
+            logDao.createLog(log);
+        } catch (SQLException e) {
+            logger.error("记录操作日志失败", e);
         }
-
-        if (operationType != null && !operationType.isEmpty()) {
-            try {
-                com.distributed.common.model.OperationType type = com.distributed.common.model.OperationType.valueOf(operationType);
-                filteredLogs.removeIf(log -> log.getOperationType() != type);
-            } catch (IllegalArgumentException e) {
-            }
-        }
-
-        if (success != null) {
-            filteredLogs.removeIf(log -> log.isSuccess() != success);
-        }
-
-        return filteredLogs;
     }
 }

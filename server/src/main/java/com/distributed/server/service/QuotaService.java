@@ -4,78 +4,77 @@ import com.distributed.common.model.DiskQuota;
 import com.distributed.common.model.OperationLog;
 import com.distributed.common.model.OperationType;
 import com.distributed.common.model.User;
-import com.distributed.server.storage.DataStorageManager;
+import com.distributed.server.storage.dao.DiskQuotaDao;
+import com.distributed.server.storage.dao.OperationLogDao;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
+import java.sql.SQLException;
 import java.util.List;
 
 public class QuotaService {
-    private final DataStorageManager storageManager;
+    private static final Logger logger = LogManager.getLogger(QuotaService.class);
+    
+    private final DiskQuotaDao quotaDao;
+    private final OperationLogDao logDao;
 
-    public QuotaService(DataStorageManager storageManager) {
-        this.storageManager = storageManager;
+    public QuotaService(DiskQuotaDao quotaDao, OperationLogDao logDao) {
+        this.quotaDao = quotaDao;
+        this.logDao = logDao;
     }
 
-    public DiskQuota getUserQuota(String userId) {
-        return storageManager.getDiskQuota(userId);
+    public DiskQuota getUserQuota(String userId) throws SQLException {
+        return quotaDao.getOrCreateQuota(userId);
+    }
+
+    public long getUserUsedSpace(String userId) throws SQLException {
+        return quotaDao.getUserUsedSpace(userId);
+    }
+
+    public boolean hasEnoughSpace(String userId, long requiredSpace) throws SQLException {
+        return quotaDao.hasEnoughSpace(userId, requiredSpace);
+    }
+
+    public void updateUsedSpace(String userId, long delta) throws SQLException {
+        quotaDao.updateUsedSpace(userId, delta);
     }
 
     public DiskQuota modifyQuota(String userId, long newQuota, User operator) throws Exception {
         if (!operator.isAdmin()) {
             throw new Exception("只有管理员可以修改磁盘配额");
         }
-
-        User targetUser = storageManager.getUserById(userId);
-        if (targetUser == null) {
-            throw new Exception("目标用户不存在");
-        }
-
-        DiskQuota quota = storageManager.getDiskQuota(userId);
-        if (quota == null) {
-            storageManager.createDiskQuota(userId, newQuota);
-            quota = storageManager.getDiskQuota(userId);
-        } else {
-            quota.setTotalQuota(newQuota);
-        }
-
-        logOperation(operator, userId, targetUser.getUsername(), newQuota, true, null);
         
-        return quota;
-    }
-
-    public long getUserUsedSpace(String userId) {
-        DiskQuota quota = storageManager.getDiskQuota(userId);
-        return quota != null ? quota.getUsedSpace() : 0;
-    }
-
-    public boolean hasEnoughSpace(String userId, long requiredSpace) {
-        return storageManager.hasEnoughSpace(userId, requiredSpace);
+        quotaDao.updateTotalQuota(userId, newQuota);
+        
+        logOperation(operator, userId, newQuota, true, null);
+        
+        logger.info("配额修改成功: userId=" + userId + ", quota=" + newQuota);
+        
+        return quotaDao.findByUserId(userId).orElse(null);
     }
 
     public List<DiskQuota> getAllQuotas(User operator) throws Exception {
         if (!operator.isAdmin()) {
             throw new Exception("只有管理员可以查看所有配额");
         }
-
-        List<User> users = storageManager.getAllUsers();
-        List<DiskQuota> quotas = new java.util.ArrayList<>();
-        for (User user : users) {
-            DiskQuota quota = storageManager.getDiskQuota(user.getUserId());
-            if (quota != null) {
-                quotas.add(quota);
-            }
-        }
-        return quotas;
+        
+        return quotaDao.findAll();
     }
 
-    private void logOperation(User operator, String targetUserId, String targetUsername, long newQuota, boolean success, String errorMsg) {
-        OperationLog log = new OperationLog();
-        log.setUserId(operator.getUserId());
-        log.setUsername(operator.getUsername());
-        log.setOperationType(OperationType.MODIFY_QUOTA);
-        log.setSuccess(success);
-        log.setErrorMessage(errorMsg);
-        log.setDescription("修改配额: " + targetUsername + " -> " + formatQuota(newQuota));
-        storageManager.addOperationLog(log);
+    private void logOperation(User operator, String targetUserId, long newQuota, 
+                                boolean success, String errorMsg) {
+        try {
+            OperationLog log = new OperationLog();
+            log.setUserId(operator.getUserId());
+            log.setUsername(operator.getUsername());
+            log.setOperationType(OperationType.MODIFY_QUOTA);
+            log.setSuccess(success);
+            log.setErrorMessage(errorMsg);
+            log.setDescription("修改配额: userId=" + targetUserId + ", quota=" + formatQuota(newQuota));
+            logDao.createLog(log);
+        } catch (SQLException e) {
+            logger.error("记录操作日志失败", e);
+        }
     }
 
     private String formatQuota(long size) {

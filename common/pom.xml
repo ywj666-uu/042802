@@ -6,13 +6,25 @@
     <parent>
         <groupId>com.distributed</groupId>
         <artifactId>file-sharing-system</artifactId>
-        <version>1.0.0</version>
+        <version>2.0.0</version>
     </parent>
 
     <artifactId>common</artifactId>
     <name>Common Module</name>
-    <description>公共模块，包含数据模型、工具类等</description>
+    <description>公共模块，包含数据模型、工具类、通信协议等</description>
 
     <dependencies>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-all</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.logging.log4j</groupId>
+            <artifactId>log4j-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.logging.log4j</groupId>
+            <artifactId>log4j-slf4j-impl</artifactId>
+        </dependency>
     </dependencies>
 </project>

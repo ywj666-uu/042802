@@ -1,63 +1,81 @@
 package com.distributed.client.service;
 
-import com.distributed.client.config.ClientConfig;
-import com.distributed.client.network.TcpClient;
-import com.distributed.common.model.FileMetadata;
-import com.distributed.common.model.TransferStatus;
-import com.distributed.common.model.TransferType;
-import com.distributed.common.protocol.FileTransferInfo;
+import com.distributed.client.config.NettyClientConfig;
+import com.distributed.client.network.NettyTcpClient;
+import com.distributed.client.network.UdpTransferClient;
+import com.distributed.common.model.*;
 import com.distributed.common.protocol.MessageType;
-import com.distributed.common.protocol.ProtocolMessage;
+import com.distributed.common.protocol.NettyMessage;
 
-import java.io.*;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class FileTransferManager {
-    private final TcpClient tcpClient;
-    private final ClientConfig config;
-    private final int bufferSize;
+    private final NettyTcpClient tcpClient;
+    private final UdpTransferClient udpClient;
+    private final NettyClientConfig config;
     
     private final Map<String, TransferTask> activeTransfers = new ConcurrentHashMap<>();
     private final List<TransferProgressListener> progressListeners = new ArrayList<>();
 
-    public FileTransferManager(TcpClient tcpClient, ClientConfig config) {
+    public FileTransferManager(NettyTcpClient tcpClient, UdpTransferClient udpClient, 
+                                 NettyClientConfig config) {
         this.tcpClient = tcpClient;
+        this.udpClient = udpClient;
         this.config = config;
-        this.bufferSize = config.getBufferSize();
         
         createDirectories();
     }
 
     private void createDirectories() {
-        new File(config.getDownloadDirectory()).mkdirs();
-        new File(config.getUploadDirectory()).mkdirs();
+        try {
+            Path downloadPath = Paths.get(config.getDownloadDirectory());
+            Path tempPath = Paths.get(config.getTempDirectory());
+            
+            Files.createDirectories(downloadPath);
+            Files.createDirectories(tempPath);
+        } catch (Exception e) {
+            System.err.println("创建目录失败: " + e.getMessage());
+        }
     }
 
     public void addProgressListener(TransferProgressListener listener) {
-        progressListeners.add(listener);
+        synchronized (progressListeners) {
+            progressListeners.add(listener);
+        }
     }
 
     public void removeProgressListener(TransferProgressListener listener) {
-        progressListeners.remove(listener);
+        synchronized (progressListeners) {
+            progressListeners.remove(listener);
+        }
     }
 
     private void notifyProgress(String transferId, String fileName, TransferType type, 
                                  int progress, long transferredSize, TransferStatus status, String error) {
-        for (TransferProgressListener listener : progressListeners) {
+        List<TransferProgressListener> listeners;
+        synchronized (progressListeners) {
+            listeners = new ArrayList<>(progressListeners);
+        }
+        
+        for (TransferProgressListener listener : listeners) {
             listener.onProgress(transferId, fileName, type, progress, transferredSize, status, error);
         }
     }
 
     public String uploadFile(File file) throws Exception {
         if (!file.exists() || !file.isFile()) {
-            throw new FileNotFoundException("文件不存在: " + file.getAbsolutePath());
+            throw new IllegalArgumentException("文件不存在: " + file.getAbsolutePath());
         }
-
+        
         String transferId = UUID.randomUUID().toString();
         TransferTask task = new TransferTask(transferId, file, TransferType.UPLOAD);
         activeTransfers.put(transferId, task);
-
+        
         new Thread(() -> {
             try {
                 executeUpload(task);
@@ -68,120 +86,70 @@ public class FileTransferManager {
                     task.getProgress(), task.getTransferredSize(), TransferStatus.FAILED, e.getMessage());
             }
         }).start();
-
+        
         return transferId;
     }
 
+    @SuppressWarnings("unchecked")
     private void executeUpload(TransferTask task) throws Exception {
         File file = task.getFile();
         String fileName = file.getName();
         long fileSize = file.length();
-
-        long resumePosition = 0;
-        File tempFile = findResumeFile(fileName);
-        if (tempFile != null && tempFile.exists()) {
-            resumePosition = tempFile.length();
-        }
-
-        Map<String, Object> params = new HashMap<>();
-        params.put("fileName", fileName);
-        params.put("fileSize", fileSize);
         
-        if (resumePosition > 0) {
-            FileTransferInfo transferInfo = new FileTransferInfo();
-            transferInfo.setStartPosition(resumePosition);
-            transferInfo.setResuming(true);
-            params.put("transferInfo", transferInfo);
+        long resumeOffset = 0;
+        
+        Map<String, Object> headers = new HashMap<>();
+        headers.put("fileName", fileName);
+        headers.put("fileSize", fileSize);
+        
+        if (resumeOffset > 0) {
+            headers.put("resumeOffset", resumeOffset);
         }
-
-        ProtocolMessage response = tcpClient.sendMessage(
-            resumePosition > 0 ? MessageType.UPLOAD_RESUME_REQUEST : MessageType.UPLOAD_REQUEST,
-            params, null
-        );
-
+        
+        NettyMessage response = tcpClient.sendMessage(MessageType.UPLOAD_REQUEST, headers, null);
+        
         if (!response.isSuccess()) {
-            throw new IOException(response.getErrorMessage());
+            throw new Exception(response.getErrorMessage() != null ? 
+                response.getErrorMessage() : "上传请求失败");
         }
-
-        String serverTransferId = (String) response.getParameters().get("transferId");
-        task.setServerTransferId(serverTransferId);
-
-        long startPosition = (Long) response.getParameters().getOrDefault("startPosition", 0L);
-        task.setCurrentPosition(startPosition);
-
+        
+        Map<String, Object> responseData = (Map<String, Object>) response.getBody();
+        String sessionId = (String) responseData.get("sessionId");
+        int serverUdpPort = ((Number) responseData.get("serverUdpPort")).intValue();
+        int blockSize = ((Number) responseData.get("blockSize")).intValue();
+        int windowSize = ((Number) responseData.get("windowSize")).intValue();
+        long actualResumeOffset = ((Number) responseData.get("resumeOffset")).longValue();
+        
+        task.setServerTransferId(sessionId);
         task.setStatus(TransferStatus.TRANSFERRING);
+        
         notifyProgress(task.getTransferId(), task.getFileName(), TransferType.UPLOAD,
-            task.getProgress(), task.getTransferredSize(), TransferStatus.TRANSFERRING, null);
-
-        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
-            raf.seek(startPosition);
-
-            byte[] buffer = new byte[bufferSize];
-            int bytesRead;
-
-            while ((bytesRead = raf.read(buffer)) != -1) {
-                if (task.getStatus() == TransferStatus.PAUSED) {
-                    synchronized (task) {
-                        task.wait();
-                    }
-                }
-
-                if (task.getStatus() == TransferStatus.CANCELLED) {
-                    return;
-                }
-
-                byte[] dataToSend;
-                if (bytesRead < bufferSize) {
-                    dataToSend = new byte[bytesRead];
-                    System.arraycopy(buffer, 0, dataToSend, 0, bytesRead);
-                } else {
-                    dataToSend = buffer;
-                }
-
-                Map<String, Object> dataParams = new HashMap<>();
-                dataParams.put("transferId", serverTransferId);
-                dataParams.put("offset", task.getCurrentPosition());
-                dataParams.put("data", dataToSend);
-
-                ProtocolMessage dataResponse = tcpClient.sendMessage(
-                    MessageType.UPLOAD_DATA, dataParams, null
-                );
-
-                if (!dataResponse.isSuccess()) {
-                    throw new IOException(dataResponse.getErrorMessage());
-                }
-
-                task.setCurrentPosition(task.getCurrentPosition() + bytesRead);
-                task.setTransferredSize(task.getCurrentPosition());
-
-                int progress = (int) ((task.getCurrentPosition() * 100) / fileSize);
+            0, actualResumeOffset, TransferStatus.TRANSFERRING, null);
+        
+        UdpTransferClient.TransferSession udpSession = udpClient.createUploadSession(
+            sessionId,
+            file,
+            serverUdpPort,
+            blockSize,
+            windowSize,
+            actualResumeOffset,
+            (tid, fname, type, progress, transferred, status, error) -> {
                 task.setProgress(progress);
-
+                task.setTransferredSize(transferred);
+                task.setStatus(status);
                 notifyProgress(task.getTransferId(), task.getFileName(), TransferType.UPLOAD,
-                    progress, task.getTransferredSize(), TransferStatus.TRANSFERRING, null);
+                    progress, transferred, status, error);
+                
+                if (status == TransferStatus.COMPLETED || 
+                    status == TransferStatus.FAILED || 
+                    status == TransferStatus.CANCELLED) {
+                    activeTransfers.remove(task.getTransferId());
+                }
             }
-        }
-
-        Map<String, Object> completeParams = new HashMap<>();
-        completeParams.put("transferId", serverTransferId);
-
-        ProtocolMessage completeResponse = tcpClient.sendMessage(
-            MessageType.UPLOAD_COMPLETE, completeParams, null
         );
-
-        if (!completeResponse.isSuccess()) {
-            throw new IOException(completeResponse.getErrorMessage());
-        }
-
-        FileMetadata metadata = (FileMetadata) completeResponse.getData();
-        task.setFileMetadata(metadata);
-        task.setStatus(TransferStatus.COMPLETED);
-        task.setProgress(100);
-
-        notifyProgress(task.getTransferId(), task.getFileName(), TransferType.UPLOAD,
-            100, fileSize, TransferStatus.COMPLETED, null);
-
-        activeTransfers.remove(task.getTransferId());
+        
+        task.setUdpSession(udpSession);
+        udpClient.startUpload(udpSession);
     }
 
     public String downloadFile(FileMetadata metadata) throws Exception {
@@ -194,11 +162,11 @@ public class FileTransferManager {
         if (targetFile == null) {
             targetFile = new File(config.getDownloadDirectory(), metadata.getFileName());
         }
-
+        
         TransferTask task = new TransferTask(transferId, targetFile, TransferType.DOWNLOAD);
         task.setFileMetadata(metadata);
         activeTransfers.put(transferId, task);
-
+        
         new Thread(() -> {
             try {
                 executeDownload(task);
@@ -209,111 +177,82 @@ public class FileTransferManager {
                     task.getProgress(), task.getTransferredSize(), TransferStatus.FAILED, e.getMessage());
             }
         }).start();
-
+        
         return transferId;
     }
 
+    @SuppressWarnings("unchecked")
     private void executeDownload(TransferTask task) throws Exception {
         File targetFile = task.getFile();
         FileMetadata metadata = task.getFileMetadata();
+        String fileId = metadata.getFileId();
         String fileName = metadata.getFileName();
         long fileSize = metadata.getFileSize();
-
-        long resumePosition = 0;
+        
+        long resumeOffset = 0;
         if (targetFile.exists()) {
-            resumePosition = targetFile.length();
+            resumeOffset = targetFile.length();
         }
-
-        Map<String, Object> params = new HashMap<>();
-        params.put("fileId", metadata.getFileId());
         
-        if (resumePosition > 0) {
-            params.put("resumePosition", resumePosition);
+        Map<String, Object> headers = new HashMap<>();
+        headers.put("fileId", fileId);
+        if (resumeOffset > 0) {
+            headers.put("resumeOffset", resumeOffset);
         }
-
-        ProtocolMessage response = tcpClient.sendMessage(
-            resumePosition > 0 ? MessageType.DOWNLOAD_RESUME_REQUEST : MessageType.DOWNLOAD_REQUEST,
-            params, null
-        );
-
+        
+        NettyMessage response = tcpClient.sendMessage(MessageType.DOWNLOAD_REQUEST, headers, null);
+        
         if (!response.isSuccess()) {
-            throw new IOException(response.getErrorMessage());
+            throw new Exception(response.getErrorMessage() != null ? 
+                response.getErrorMessage() : "下载请求失败");
         }
-
-        String serverTransferId = (String) response.getParameters().get("transferId");
-        task.setServerTransferId(serverTransferId);
         
-        long startPosition = (Long) response.getParameters().getOrDefault("resumePosition", 0L);
-        task.setCurrentPosition(startPosition);
-        task.setTotalSize(fileSize);
-
+        Map<String, Object> responseData = (Map<String, Object>) response.getBody();
+        String sessionId = (String) responseData.get("sessionId");
+        int serverUdpPort = ((Number) responseData.get("serverUdpPort")).intValue();
+        int blockSize = ((Number) responseData.get("blockSize")).intValue();
+        int windowSize = ((Number) responseData.get("windowSize")).intValue();
+        long actualFileSize = ((Number) responseData.get("fileSize")).longValue();
+        String actualFileName = (String) responseData.get("fileName");
+        long actualResumeOffset = ((Number) responseData.get("resumeOffset")).longValue();
+        
+        task.setServerTransferId(sessionId);
+        task.setTotalSize(actualFileSize);
         task.setStatus(TransferStatus.TRANSFERRING);
-        notifyProgress(task.getTransferId(), task.getFileName(), TransferType.DOWNLOAD,
-            task.getProgress(), task.getTransferredSize(), TransferStatus.TRANSFERRING, null);
-
-        try (RandomAccessFile raf = new RandomAccessFile(targetFile, "rw")) {
-            raf.seek(startPosition);
-
-            while (task.getCurrentPosition() < fileSize) {
-                if (task.getStatus() == TransferStatus.PAUSED) {
-                    synchronized (task) {
-                        task.wait();
-                    }
-                }
-
-                if (task.getStatus() == TransferStatus.CANCELLED) {
-                    return;
-                }
-
-                Map<String, Object> dataParams = new HashMap<>();
-                dataParams.put("transferId", serverTransferId);
-                dataParams.put("bufferSize", bufferSize);
-
-                ProtocolMessage dataResponse = tcpClient.sendMessage(
-                    MessageType.DOWNLOAD_DATA, dataParams, null
-                );
-
-                if (!dataResponse.isSuccess()) {
-                    throw new IOException(dataResponse.getErrorMessage());
-                }
-
-                byte[] data = (byte[]) dataResponse.getParameters().get("data");
-                if (data != null && data.length > 0) {
-                    raf.write(data);
-                    task.setCurrentPosition(task.getCurrentPosition() + data.length);
-                    task.setTransferredSize(task.getCurrentPosition());
-
-                    int progress = (int) ((task.getCurrentPosition() * 100) / fileSize);
-                    task.setProgress(progress);
-
-                    notifyProgress(task.getTransferId(), task.getFileName(), TransferType.DOWNLOAD,
-                        progress, task.getTransferredSize(), TransferStatus.TRANSFERRING, null);
-                }
-
-                Boolean isLastChunk = (Boolean) dataResponse.getParameters().get("isLastChunk");
-                if (isLastChunk != null && isLastChunk) {
-                    break;
+        
+        notifyProgress(task.getTransferId(), actualFileName, TransferType.DOWNLOAD,
+            0, actualResumeOffset, TransferStatus.TRANSFERRING, null);
+        
+        UdpTransferClient.TransferSession udpSession = udpClient.createDownloadSession(
+            sessionId,
+            actualFileName,
+            actualFileSize,
+            blockSize,
+            windowSize,
+            actualResumeOffset,
+            targetFile,
+            (tid, fname, type, progress, transferred, status, error) -> {
+                task.setProgress(progress);
+                task.setTransferredSize(transferred);
+                task.setStatus(status);
+                notifyProgress(task.getTransferId(), task.getFileName(), TransferType.DOWNLOAD,
+                    progress, transferred, status, error);
+                
+                if (status == TransferStatus.COMPLETED || 
+                    status == TransferStatus.FAILED || 
+                    status == TransferStatus.CANCELLED) {
+                    activeTransfers.remove(task.getTransferId());
                 }
             }
-        }
-
-        Map<String, Object> completeParams = new HashMap<>();
-        completeParams.put("transferId", serverTransferId);
-
-        tcpClient.sendMessage(MessageType.DOWNLOAD_COMPLETE, completeParams, null);
-
-        task.setStatus(TransferStatus.COMPLETED);
-        task.setProgress(100);
-
-        notifyProgress(task.getTransferId(), task.getFileName(), TransferType.DOWNLOAD,
-            100, fileSize, TransferStatus.COMPLETED, null);
-
-        activeTransfers.remove(task.getTransferId());
+        );
+        
+        task.setUdpSession(udpSession);
     }
 
     public void pauseTransfer(String transferId) {
         TransferTask task = activeTransfers.get(transferId);
         if (task != null && task.getStatus() == TransferStatus.TRANSFERRING) {
+            udpClient.pauseSession(task.getServerTransferId());
             task.setStatus(TransferStatus.PAUSED);
             notifyProgress(transferId, task.getFileName(), task.getTransferType(),
                 task.getProgress(), task.getTransferredSize(), TransferStatus.PAUSED, null);
@@ -323,10 +262,8 @@ public class FileTransferManager {
     public void resumeTransfer(String transferId) {
         TransferTask task = activeTransfers.get(transferId);
         if (task != null && task.getStatus() == TransferStatus.PAUSED) {
+            udpClient.resumeSession(task.getServerTransferId());
             task.setStatus(TransferStatus.TRANSFERRING);
-            synchronized (task) {
-                task.notify();
-            }
             notifyProgress(transferId, task.getFileName(), task.getTransferType(),
                 task.getProgress(), task.getTransferredSize(), TransferStatus.TRANSFERRING, null);
         }
@@ -335,14 +272,8 @@ public class FileTransferManager {
     public void cancelTransfer(String transferId) {
         TransferTask task = activeTransfers.remove(transferId);
         if (task != null) {
+            udpClient.cancelSession(task.getServerTransferId());
             task.setStatus(TransferStatus.CANCELLED);
-            
-            if (task.getStatus() == TransferStatus.PAUSED) {
-                synchronized (task) {
-                    task.notify();
-                }
-            }
-            
             notifyProgress(transferId, task.getFileName(), task.getTransferType(),
                 task.getProgress(), task.getTransferredSize(), TransferStatus.CANCELLED, null);
         }
@@ -354,15 +285,6 @@ public class FileTransferManager {
 
     public List<TransferTask> getAllTransfers() {
         return new ArrayList<>(activeTransfers.values());
-    }
-
-    private File findResumeFile(String fileName) {
-        File downloadDir = new File(config.getDownloadDirectory());
-        File[] files = downloadDir.listFiles((dir, name) -> name.equals(fileName));
-        if (files != null && files.length > 0) {
-            return files[0];
-        }
-        return null;
     }
 
     @FunctionalInterface
@@ -384,6 +306,7 @@ public class FileTransferManager {
         private int progress;
         private TransferStatus status;
         private String errorMessage;
+        private UdpTransferClient.TransferSession udpSession;
 
         public TransferTask(String transferId, File file, TransferType transferType) {
             this.transferId = transferId;
@@ -475,6 +398,14 @@ public class FileTransferManager {
 
         public void setErrorMessage(String errorMessage) {
             this.errorMessage = errorMessage;
+        }
+
+        public UdpTransferClient.TransferSession getUdpSession() {
+            return udpSession;
+        }
+
+        public void setUdpSession(UdpTransferClient.TransferSession udpSession) {
+            this.udpSession = udpSession;
         }
     }
 }

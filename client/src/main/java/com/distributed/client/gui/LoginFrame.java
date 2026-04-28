@@ -1,6 +1,6 @@
 package com.distributed.client.gui;
 
-import com.distributed.client.config.ClientConfig;
+import com.distributed.client.config.NettyClientConfig;
 import com.distributed.client.service.ClientService;
 import com.distributed.common.model.User;
 
@@ -20,11 +20,11 @@ public class LoginFrame extends JFrame {
     private JLabel statusLabel;
     
     private ClientService clientService;
-    private ClientConfig config;
+    private NettyClientConfig config;
     private boolean connected = false;
 
     public LoginFrame() {
-        config = new ClientConfig();
+        config = new NettyClientConfig();
         
         setTitle("分布式文件共享系统 - 登录");
         setSize(450, 400);
@@ -39,7 +39,7 @@ public class LoginFrame extends JFrame {
 
     private void initComponents() {
         hostField = new JTextField(config.getServerHost(), 20);
-        portField = new JTextField(String.valueOf(config.getServerPort()), 10);
+        portField = new JTextField(String.valueOf(config.getServerTcpPort()), 10);
         usernameField = new JTextField(20);
         passwordField = new JPasswordField(20);
         
@@ -209,7 +209,7 @@ public class LoginFrame extends JFrame {
             public void run() {
                 try {
                     config.setServerHost(host);
-                    config.setServerPort(port);
+                    config.setServerTcpPort(port);
                     clientService = new ClientService(config);
                     
                     if (clientService.connect()) {

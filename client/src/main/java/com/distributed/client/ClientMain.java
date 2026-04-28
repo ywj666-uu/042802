@@ -1,6 +1,6 @@
 package com.distributed.client;
 
-import com.distributed.client.config.ClientConfig;
+import com.distributed.client.config.NettyClientConfig;
 import com.distributed.client.service.ClientService;
 import com.distributed.client.service.FileTransferManager;
 import com.distributed.common.model.*;
@@ -11,18 +11,18 @@ import java.util.Scanner;
 
 public class ClientMain {
     private static ClientService clientService;
-    private static ClientConfig config;
+    private static NettyClientConfig config;
     private static Scanner scanner = new Scanner(System.in);
     private static boolean running = true;
 
     public static void main(String[] args) {
         try {
             System.out.println("==============================================");
-            System.out.println("  分布式文件共享系统 - 客户端");
+            System.out.println("  分布式文件共享系统 - 客户端 (Netty架构)");
             System.out.println("==============================================");
             System.out.println();
 
-            config = new ClientConfig();
+            config = new NettyClientConfig();
             clientService = new ClientService(config);
 
             clientService.addTransferProgressListener(new FileTransferManager.TransferProgressListener() {
@@ -53,7 +53,7 @@ public class ClientMain {
             String portStr = scanner.nextLine().trim();
             if (!portStr.isEmpty()) {
                 try {
-                    config.setServerPort(Integer.parseInt(portStr));
+                    config.setServerTcpPort(Integer.parseInt(portStr));
                 } catch (NumberFormatException e) {
                 }
             }
