@@ -5,6 +5,7 @@ import com.distributed.common.model.CacheNode;
 import com.distributed.common.model.CacheNode.CacheStatus;
 import com.distributed.common.model.CacheNode.NodeType;
 import com.distributed.common.util.IdGenerator;
+import com.distributed.server.storage.FileStorageService;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -22,13 +23,21 @@ public class EdgeCacheService {
     private final Map<String, CacheEntry> cacheEntries = new ConcurrentHashMap<>();
     private final Map<String, List<String>> fileToNodes = new ConcurrentHashMap<>();
     
+    private final FileStorageService fileStorageService;
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
     
     private static final long HEARTBEAT_TIMEOUT = 30 * 1000;
     private static final long CLEANUP_INTERVAL = 10 * 1000;
     private static final long DEFAULT_CACHE_SIZE = 10 * 1024 * 1024 * 1024L;
+    
+    private static final double WEIGHT_HIT_RATE = 0.30;
+    private static final double WEIGHT_AVAILABLE_SPACE = 0.20;
+    private static final double WEIGHT_CPU_MEMORY = 0.20;
+    private static final double WEIGHT_ACCESS_FREQ = 0.15;
+    private static final double WEIGHT_NODE_TYPE = 0.15;
 
-    public EdgeCacheService() {
+    public EdgeCacheService(FileStorageService fileStorageService) {
+        this.fileStorageService = fileStorageService;
         startMaintenanceTasks();
     }
 
@@ -108,82 +117,119 @@ public class EdgeCacheService {
         return true;
     }
 
-    public CacheEntry findCacheEntry(String fileId) {
+    public CacheRouteResult findBestCacheRoute(String fileId, String requesterHost) {
+        CacheEntry bestEntry = findBestCacheEntry(fileId, requesterHost);
+        
+        if (bestEntry != null) {
+            CacheNode node = cacheNodes.get(bestEntry.getNodeId());
+            if (node != null) {
+                return new CacheRouteResult(
+                    fileId,
+                    bestEntry.getFileName(),
+                    bestEntry.getFileSize(),
+                    node.getNodeId(),
+                    node.getHost(),
+                    node.getCachePort(),
+                    false,
+                    null
+                );
+            }
+        }
+        
+        return new CacheRouteResult(
+            fileId,
+            null,
+            0,
+            null,
+            null,
+            0,
+            true,
+            "源服务器"
+        );
+    }
+
+    public CacheEntry findBestCacheEntry(String fileId, String requesterHost) {
         List<String> nodeIds = fileToNodes.get(fileId);
         if (nodeIds == null || nodeIds.isEmpty()) {
             return null;
         }
         
-        List<CacheEntry> availableEntries = new ArrayList<>();
+        List<ScoredEntry> scoredEntries = new ArrayList<>();
+        
         for (String nodeId : nodeIds) {
             String cacheKey = fileId + "_" + nodeId;
             CacheEntry entry = cacheEntries.get(cacheKey);
-            if (entry != null) {
-                CacheNode node = cacheNodes.get(nodeId);
-                if (node != null && node.isAvailable() && !entry.isExpired()) {
-                    availableEntries.add(entry);
-                }
+            
+            if (entry == null) {
+                continue;
             }
+            
+            CacheNode node = cacheNodes.get(nodeId);
+            if (node == null || !node.isAvailable() || entry.isExpired()) {
+                continue;
+            }
+            
+            double score = calculateNodeScore(node, entry, requesterHost);
+            scoredEntries.add(new ScoredEntry(entry, node, score));
         }
         
-        if (availableEntries.isEmpty()) {
+        if (scoredEntries.isEmpty()) {
             return null;
         }
         
-        availableEntries.sort((e1, e2) -> {
-            CacheNode n1 = cacheNodes.get(e1.getNodeId());
-            CacheNode n2 = cacheNodes.get(e2.getNodeId());
-            
-            double score1 = calculateNodeScore(n1, e1);
-            double score2 = calculateNodeScore(n2, e2);
-            
-            return Double.compare(score2, score1);
-        });
+        scoredEntries.sort((e1, e2) -> Double.compare(e2.score, e1.score));
         
-        CacheEntry best = availableEntries.get(0);
-        best.access();
+        ScoredEntry best = scoredEntries.get(0);
+        best.entry.access();
         
-        CacheNode node = cacheNodes.get(best.getNodeId());
-        if (node != null) {
-            node.incrementHit();
-            node.addBytesServed(best.getFileSize());
-        }
+        best.node.incrementHit();
+        best.node.addBytesServed(best.entry.getFileSize());
         
         logger.debug("缓存命中: fileId=" + fileId + 
-            ", node=" + best.getNodeId() +
-            ", accessCount=" + best.getAccessCount());
+            ", node=" + best.node.getNodeId() +
+            ", score=" + String.format("%.2f", best.score) +
+            ", accessCount=" + best.entry.getAccessCount());
         
-        return best;
+        return best.entry;
     }
 
-    private double calculateNodeScore(CacheNode node, CacheEntry entry) {
+    public CacheEntry findCacheEntry(String fileId) {
+        return findBestCacheEntry(fileId, null);
+    }
+
+    private double calculateNodeScore(CacheNode node, CacheEntry entry, String requesterHost) {
         if (node == null) {
-            return 0;
+            return 0.0;
         }
         
-        double score = 0;
+        double score = 0.0;
         
         double hitRate = node.getHitRate();
-        score += hitRate * 0.3;
+        score += hitRate * 100 * WEIGHT_HIT_RATE;
         
         double availableRatio = node.getAvailableCacheRatio();
-        score += availableRatio * 0.2;
+        score += availableRatio * 100 * WEIGHT_AVAILABLE_SPACE;
         
         double cpuScore = 100 - node.getCpuUsage();
         double memoryScore = 100 - node.getMemoryUsage();
-        score += (cpuScore + memoryScore) * 0.2;
+        double resourceScore = (cpuScore + memoryScore) / 2.0;
+        score += resourceScore * WEIGHT_CPU_MEMORY;
         
         double accessFreq = entry.getAccessFrequency();
-        score += Math.min(accessFreq * 10, 20);
+        score += Math.min(accessFreq * 10, 15) * WEIGHT_ACCESS_FREQ / 15.0 * 100;
         
         String nodeType = node.getNodeType();
+        double typeBonus = 0.0;
         if (NodeType.SERVER.name().equals(nodeType)) {
-            score += 15;
+            typeBonus = 100.0;
         } else if (NodeType.NAS.name().equals(nodeType)) {
-            score += 10;
+            typeBonus = 70.0;
         } else if (NodeType.DESKTOP.name().equals(nodeType)) {
-            score += 5;
+            typeBonus = 40.0;
+        } else {
+            typeBonus = 20.0;
         }
+        score += typeBonus * WEIGHT_NODE_TYPE;
         
         return score;
     }
@@ -234,6 +280,52 @@ public class EdgeCacheService {
         
         logger.info("缓存已失效: fileId=" + fileId + ", 移除 " + removedCount + " 个条目");
         return removedCount > 0;
+    }
+
+    public boolean scheduleCachePrefetch(String fileId, String targetNodeId) {
+        CacheNode targetNode = cacheNodes.get(targetNodeId);
+        if (targetNode == null || !targetNode.isAvailable()) {
+            logger.warn("目标节点不可用: nodeId=" + targetNodeId);
+            return false;
+        }
+        
+        logger.info("缓存预取调度: fileId=" + fileId + " -> nodeId=" + targetNodeId);
+        return true;
+    }
+
+    public List<CacheNode> selectNodesForReplication(String fileId, int replicaCount) {
+        List<CacheNode> availableNodes = getAvailableNodes();
+        if (availableNodes.isEmpty()) {
+            return Collections.emptyList();
+        }
+        
+        availableNodes.sort((n1, n2) -> {
+            double score1 = calculateReplicationScore(n1);
+            double score2 = calculateReplicationScore(n2);
+            return Double.compare(score2, score1);
+        });
+        
+        int count = Math.min(replicaCount, availableNodes.size());
+        return availableNodes.subList(0, count);
+    }
+
+    private double calculateReplicationScore(CacheNode node) {
+        double score = 0.0;
+        
+        score += node.getAvailableCacheRatio() * 0.4;
+        score += (1.0 - node.getCpuUsage() / 100.0) * 0.2;
+        score += (1.0 - node.getMemoryUsage() / 100.0) * 0.2;
+        
+        String nodeType = node.getNodeType();
+        if (NodeType.SERVER.name().equals(nodeType)) {
+            score += 0.2;
+        } else if (NodeType.NAS.name().equals(nodeType)) {
+            score += 0.15;
+        } else if (NodeType.DESKTOP.name().equals(nodeType)) {
+            score += 0.1;
+        }
+        
+        return score;
     }
 
     private void checkNodeHealth() {
@@ -355,6 +447,66 @@ public class EdgeCacheService {
         logger.info("边缘缓存协调服务已关闭");
     }
 
+    public CacheStats getStats() {
+        CacheStats stats = new CacheStats();
+        stats.setNodeCount(cacheNodes.size());
+        stats.setAvailableNodeCount((int) cacheNodes.values().stream().filter(CacheNode::isAvailable).count());
+        stats.setEntryCount(cacheEntries.size());
+        stats.setTotalCacheSize(getTotalCacheSize());
+        stats.setUsedCacheSize(cacheNodes.values().stream().mapToLong(CacheNode::getUsedCacheSize).sum());
+        stats.setOverallHitRate(getOverallHitRate());
+        return stats;
+    }
+    
+    public static class CacheRouteResult {
+        private final String fileId;
+        private final String fileName;
+        private final long fileSize;
+        private final String nodeId;
+        private final String nodeHost;
+        private final int nodeCachePort;
+        private final boolean useOrigin;
+        private final String originSource;
+        
+        public CacheRouteResult(String fileId, String fileName, long fileSize,
+                                 String nodeId, String nodeHost, int nodeCachePort,
+                                 boolean useOrigin, String originSource) {
+            this.fileId = fileId;
+            this.fileName = fileName;
+            this.fileSize = fileSize;
+            this.nodeId = nodeId;
+            this.nodeHost = nodeHost;
+            this.nodeCachePort = nodeCachePort;
+            this.useOrigin = useOrigin;
+            this.originSource = originSource;
+        }
+        
+        public String getFileId() { return fileId; }
+        public String getFileName() { return fileName; }
+        public long getFileSize() { return fileSize; }
+        public String getNodeId() { return nodeId; }
+        public String getNodeHost() { return nodeHost; }
+        public int getNodeCachePort() { return nodeCachePort; }
+        public boolean isUseOrigin() { return useOrigin; }
+        public String getOriginSource() { return originSource; }
+        
+        public boolean isCacheHit() {
+            return !useOrigin && nodeId != null;
+        }
+    }
+    
+    private static class ScoredEntry {
+        final CacheEntry entry;
+        final CacheNode node;
+        final double score;
+        
+        ScoredEntry(CacheEntry entry, CacheNode node, double score) {
+            this.entry = entry;
+            this.node = node;
+            this.score = score;
+        }
+    }
+
     public static class CacheStats {
         private int nodeCount;
         private int availableNodeCount;
@@ -375,16 +527,5 @@ public class EdgeCacheService {
         public void setUsedCacheSize(long usedCacheSize) { this.usedCacheSize = usedCacheSize; }
         public double getOverallHitRate() { return overallHitRate; }
         public void setOverallHitRate(double overallHitRate) { this.overallHitRate = overallHitRate; }
-    }
-
-    public CacheStats getStats() {
-        CacheStats stats = new CacheStats();
-        stats.setNodeCount(cacheNodes.size());
-        stats.setAvailableNodeCount((int) cacheNodes.values().stream().filter(CacheNode::isAvailable).count());
-        stats.setEntryCount(cacheEntries.size());
-        stats.setTotalCacheSize(getTotalCacheSize());
-        stats.setUsedCacheSize(cacheNodes.values().stream().mapToLong(CacheNode::getUsedCacheSize).sum());
-        stats.setOverallHitRate(getOverallHitRate());
-        return stats;
     }
 }

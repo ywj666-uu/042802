@@ -6,6 +6,8 @@ import com.distributed.common.model.TransferType;
 import java.io.RandomAccessFile;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class UdpTransferSession {
     private String sessionId;
@@ -22,9 +24,17 @@ public class UdpTransferSession {
     private String tempFilePath;
     private String sourceFilePath;
     
-    private final Set<Integer> receivedBlocks = new HashSet<>();
-    private final Set<Integer> ackedBlocks = new HashSet<>();
-    private final Set<Integer> pendingBlocks = new HashSet<>();
+    private final Set<Integer> receivedBlocks = ConcurrentHashMap.newKeySet();
+    private final Set<Integer> ackedBlocks = ConcurrentHashMap.newKeySet();
+    private final Set<Integer> pendingBlocks = ConcurrentHashMap.newKeySet();
+    
+    private final ConcurrentHashMap<Integer, Integer> retryCounts = new ConcurrentHashMap<>();
+    private final AtomicInteger checksumErrors = new AtomicInteger(0);
+    private final AtomicInteger nackCount = new AtomicInteger(0);
+    private final AtomicInteger consecutiveTimeouts = new AtomicInteger(0);
+    private final AtomicInteger retransmissionCount = new AtomicInteger(0);
+    
+    private int maxRetries = 5;
     
     private RandomAccessFile raf;
 
@@ -36,6 +46,113 @@ public class UdpTransferSession {
     public int getProgress() {
         if (totalSize <= 0) return 0;
         return (int) ((transferredSize * 100) / totalSize);
+    }
+    
+    public void markBlockReceived(int blockNumber) {
+        if (receivedBlocks.add(blockNumber)) {
+            transferredSize += blockSize;
+        }
+    }
+    
+    public void markBlockAcked(int blockNumber) {
+        ackedBlocks.add(blockNumber);
+        pendingBlocks.remove(blockNumber);
+    }
+    
+    public void markBlockForRetransmission(int blockNumber) {
+        ackedBlocks.remove(blockNumber);
+    }
+    
+    public boolean isBlockReceived(int blockNumber) {
+        return receivedBlocks.contains(blockNumber);
+    }
+    
+    public boolean isBlockAcked(int blockNumber) {
+        return ackedBlocks.contains(blockNumber);
+    }
+    
+    public void addPendingBlock(int blockNumber) {
+        pendingBlocks.add(blockNumber);
+    }
+    
+    public int getPendingBlocksCount() {
+        return pendingBlocks.size();
+    }
+    
+    public int getAckedBlocksCount() {
+        return ackedBlocks.size();
+    }
+    
+    public int getReceivedCount() {
+        return receivedBlocks.size();
+    }
+    
+    public boolean canRetry(int blockNumber) {
+        int currentRetries = retryCounts.getOrDefault(blockNumber, 0);
+        return currentRetries < maxRetries;
+    }
+    
+    public int getRetryCount(int blockNumber) {
+        return retryCounts.getOrDefault(blockNumber, 0);
+    }
+    
+    public void incrementRetryCount(int blockNumber) {
+        retryCounts.merge(blockNumber, 1, Integer::sum);
+    }
+    
+    public void incrementChecksumErrors() {
+        checksumErrors.incrementAndGet();
+    }
+    
+    public int getChecksumErrors() {
+        return checksumErrors.get();
+    }
+    
+    public void incrementNackCount() {
+        nackCount.incrementAndGet();
+    }
+    
+    public int getNackCount() {
+        return nackCount.get();
+    }
+    
+    public void incrementConsecutiveTimeouts() {
+        consecutiveTimeouts.incrementAndGet();
+    }
+    
+    public void resetConsecutiveTimeouts() {
+        consecutiveTimeouts.set(0);
+    }
+    
+    public int getConsecutiveTimeouts() {
+        return consecutiveTimeouts.get();
+    }
+    
+    public void incrementRetransmissionCount() {
+        retransmissionCount.incrementAndGet();
+    }
+    
+    public int getRetransmissionCount() {
+        return retransmissionCount.get();
+    }
+    
+    public boolean isTransferComplete() {
+        if (transferType == TransferType.UPLOAD) {
+            return receivedBlocks.size() >= totalBlocks;
+        } else {
+            return ackedBlocks.size() >= totalBlocks;
+        }
+    }
+    
+    public Set<Integer> getMissingBlocks() {
+        Set<Integer> missing = new HashSet<>();
+        Set<Integer> target = (transferType == TransferType.UPLOAD) ? receivedBlocks : ackedBlocks;
+        for (int i = 0; i < totalBlocks; i++) {
+            if (!target.contains(i)) {
+                missing.add(i);
+            }
+        }
+        return missing;
     }
 
     public String getSessionId() {
@@ -159,5 +276,13 @@ public class UdpTransferSession {
 
     public void setRaf(RandomAccessFile raf) {
         this.raf = raf;
+    }
+
+    public int getMaxRetries() {
+        return maxRetries;
+    }
+
+    public void setMaxRetries(int maxRetries) {
+        this.maxRetries = maxRetries;
     }
 }

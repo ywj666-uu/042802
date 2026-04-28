@@ -280,6 +280,8 @@ public class TransferSessionDao {
         private int blockSize;
         private int totalBlocks;
         private Set<Integer> receivedBlocks = new HashSet<>();
+        private String sourceFilePath;
+        private String tempFilePath;
 
         public TransferSession() {
             this.blockSize = 65536;
@@ -388,6 +390,22 @@ public class TransferSessionDao {
 
         public void setReceivedBlocks(Set<Integer> receivedBlocks) {
             this.receivedBlocks = receivedBlocks;
+        }
+
+        public String getSourceFilePath() {
+            return sourceFilePath;
+        }
+
+        public void setSourceFilePath(String sourceFilePath) {
+            this.sourceFilePath = sourceFilePath;
+        }
+
+        public String getTempFilePath() {
+            return tempFilePath;
+        }
+
+        public void setTempFilePath(String tempFilePath) {
+            this.tempFilePath = tempFilePath;
         }
 
         public int getProgress() {

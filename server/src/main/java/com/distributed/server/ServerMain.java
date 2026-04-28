@@ -7,6 +7,7 @@ import com.distributed.server.network.NettyTcpServer;
 import com.distributed.server.network.UdpTransferService;
 import com.distributed.server.service.*;
 import com.distributed.server.storage.DataSourceManager;
+import com.distributed.server.storage.FileStorageService;
 import com.distributed.server.storage.dao.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -20,6 +21,8 @@ public class ServerMain {
     
     private static NettyTcpServer tcpServer;
     private static UdpTransferService udpTransferService;
+    private static FileStorageService fileStorageService;
+    private static EdgeCacheService edgeCacheService;
     private static NettyServerConfig config;
     private static DataSourceManager dataSourceManager;
     private static TransactionTemplate transactionTemplate;
@@ -31,6 +34,7 @@ public class ServerMain {
             System.out.println("==============================================");
             System.out.println("  分布式文件共享系统 v2.0 - 服务器端");
             System.out.println("  (Netty架构 + SQLite存储 + UDP分块传输)");
+            System.out.println("  (架构解耦: FileStorageService + 可靠UDP协议)");
             System.out.println("==============================================");
             System.out.println();
 
@@ -40,6 +44,17 @@ public class ServerMain {
 
             dataSourceManager = DataSourceManager.getInstance();
             transactionTemplate = new TransactionTemplate(dataSourceManager);
+            
+            fileStorageService = FileStorageService.initialize(
+                config.getFileStorageDirectory(),
+                config.getBlockSize(),
+                100,
+                30
+            );
+            logger.info("FileStorageService 已初始化，缓存容量: 100项，TTL: 30分钟");
+            
+            edgeCacheService = new EdgeCacheService(fileStorageService);
+            logger.info("EdgeCacheService 已初始化");
             
             UserDao userDao = new UserDao(dataSourceManager);
             FileDao fileDao = new FileDao(dataSourceManager);
@@ -57,7 +72,7 @@ public class ServerMain {
             QuotaService quotaService = new QuotaService(quotaDao, logDao);
             LogService logService = new LogService(logDao);
             
-            udpTransferService = new UdpTransferService(config, fileService, transferSessionDao);
+            udpTransferService = new UdpTransferService(config, fileService, transferSessionDao, fileStorageService);
             udpTransferService.start();
 
             tcpServer = new NettyTcpServer(
@@ -271,6 +286,16 @@ public class ServerMain {
             if (udpTransferService != null && udpTransferService.isRunning()) {
                 udpTransferService.stop();
                 logger.info("UDP服务器已停止");
+            }
+            
+            if (edgeCacheService != null) {
+                edgeCacheService.shutdown();
+                logger.info("边缘缓存服务已停止");
+            }
+            
+            if (fileStorageService != null) {
+                fileStorageService.shutdown();
+                logger.info("文件存储服务已停止");
             }
             
             if (dataSourceManager != null) {

@@ -5,6 +5,9 @@ import com.distributed.common.protocol.UdpDataPacket;
 import com.distributed.common.util.IdGenerator;
 import com.distributed.server.config.NettyServerConfig;
 import com.distributed.server.service.FileService;
+import com.distributed.server.storage.FileStorageService;
+import com.distributed.server.storage.FileStorageService.FileBlock;
+import com.distributed.server.storage.FileStorageService.FileTransferProgress;
 import com.distributed.server.storage.dao.TransferSessionDao;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
@@ -23,6 +26,7 @@ import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 public class UdpTransferService {
     private static final Logger logger = LogManager.getLogger(UdpTransferService.class);
@@ -30,6 +34,7 @@ public class UdpTransferService {
     private final NettyServerConfig config;
     private final FileService fileService;
     private final TransferSessionDao transferSessionDao;
+    private final FileStorageService fileStorageService;
     
     private EventLoopGroup group;
     private DatagramChannel channel;
@@ -37,15 +42,23 @@ public class UdpTransferService {
     
     private final Map<String, UdpTransferSession> activeSessions = new ConcurrentHashMap<>();
     private final Map<String, InetSocketAddress> sessionAddresses = new ConcurrentHashMap<>();
+    private final Map<String, Map<Integer, Long>> blockSendTimes = new ConcurrentHashMap<>();
+    private final Map<String, ReentrantLock> sessionLocks = new ConcurrentHashMap<>();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
     
     private final String fileStorageDir;
+    
+    private static final int MAX_RETRIES = 5;
+    private static final long RETRY_BASE_DELAY_MS = 500;
+    private static final int MAX_CONSECUTIVE_TIMEOUTS = 3;
 
     public UdpTransferService(NettyServerConfig config, FileService fileService, 
-                               TransferSessionDao transferSessionDao) {
+                               TransferSessionDao transferSessionDao, 
+                               FileStorageService fileStorageService) {
         this.config = config;
         this.fileService = fileService;
         this.transferSessionDao = transferSessionDao;
+        this.fileStorageService = fileStorageService;
         this.fileStorageDir = config.getFileStorageDirectory();
         
         createStorageDirectory();
@@ -75,8 +88,8 @@ public class UdpTransferService {
                 .channel(NioDatagramChannel.class)
                 .option(ChannelOption.SO_BROADCAST, false)
                 .option(ChannelOption.SO_REUSEADDR, true)
-                .option(ChannelOption.SO_RCVBUF, 1024 * 1024)
-                .option(ChannelOption.SO_SNDBUF, 1024 * 1024)
+                .option(ChannelOption.SO_RCVBUF, 2 * 1024 * 1024)
+                .option(ChannelOption.SO_SNDBUF, 2 * 1024 * 1024)
                 .handler(new ChannelInboundHandlerAdapter() {
                     @Override
                     public void channelRead(ChannelHandlerContext ctx, Object msg) {
@@ -127,6 +140,8 @@ public class UdpTransferService {
         
         activeSessions.clear();
         sessionAddresses.clear();
+        blockSendTimes.clear();
+        sessionLocks.clear();
         
         logger.info("UDP传输服务已停止");
     }
@@ -172,6 +187,7 @@ public class UdpTransferService {
                 return;
             }
             activeSessions.put(sessionId, session);
+            sessionLocks.put(sessionId, new ReentrantLock());
         }
         
         if (!sessionAddresses.containsKey(sessionId)) {
@@ -187,33 +203,36 @@ public class UdpTransferService {
 
     private void handleUploadData(UdpTransferSession session, UdpDataPacket packet) throws Exception {
         if (!packet.validateChecksum()) {
-            logger.warn("数据包校验失败: block=" + packet.getBlockNumber());
+            logger.warn("数据包校验失败: session=" + session.getSessionId() + ", block=" + packet.getBlockNumber());
             sendNack(packet.getSender(), session.getSessionId(), packet.getBlockNumber());
+            session.incrementChecksumErrors();
             return;
         }
         
         int blockNumber = packet.getBlockNumber();
         
-        if (session.getReceivedBlocks().contains(blockNumber)) {
+        if (session.isBlockReceived(blockNumber)) {
             sendAck(packet.getSender(), session.getSessionId(), blockNumber);
             return;
         }
         
-        synchronized (session) {
-            RandomAccessFile raf = session.getRaf();
-            if (raf == null) {
-                File tempFile = new File(session.getTempFilePath());
-                raf = new RandomAccessFile(tempFile, "rw");
-                session.setRaf(raf);
+        ReentrantLock lock = sessionLocks.computeIfAbsent(session.getSessionId(), k -> new ReentrantLock());
+        lock.lock();
+        try {
+            int blockSize = session.getBlockSize();
+            long offset = (long) blockNumber * blockSize;
+            
+            fileStorageService.writeBlock(session.getTempFilePath(), offset, packet.getData());
+            
+            session.markBlockReceived(blockNumber);
+            session.resetConsecutiveTimeouts();
+            
+            if (session.isTransferComplete()) {
+                completeUpload(session);
             }
             
-            raf.seek(packet.getOffset());
-            raf.write(packet.getData());
-            
-            session.getReceivedBlocks().add(blockNumber);
-            session.setTransferredSize(session.getTransferredSize() + packet.getDataLength());
-            
-            checkUploadCompletion(session);
+        } finally {
+            lock.unlock();
         }
         
         sendAck(packet.getSender(), session.getSessionId(), blockNumber);
@@ -225,35 +244,16 @@ public class UdpTransferService {
         }
     }
 
-    private void checkUploadCompletion(UdpTransferSession session) {
-        int receivedCount = session.getReceivedBlocks().size();
-        int totalBlocks = session.getTotalBlocks();
-        
-        if (receivedCount >= totalBlocks) {
-            try {
-                completeUpload(session);
-            } catch (Exception e) {
-                logger.error("完成上传失败", e);
-            }
-        }
-    }
-
     private void completeUpload(UdpTransferSession session) throws Exception {
-        RandomAccessFile raf = session.getRaf();
-        if (raf != null) {
-            raf.close();
-            session.setRaf(null);
-        }
+        String tempFilePath = session.getTempFilePath();
         
-        File tempFile = new File(session.getTempFilePath());
-        if (tempFile.length() != session.getTotalSize()) {
-            throw new IOException("文件大小不匹配");
-        }
+        fileStorageService.verifyFileIntegrity(tempFilePath, session.getTotalSize());
         
         FileMetadata metadata = fileService.uploadFile(
             session.getFileName(), session.getTotalSize(), session.getUserId()
         );
         
+        File tempFile = new File(tempFilePath);
         File destFile = new File(metadata.getFilePath());
         if (destFile.exists()) {
             destFile.delete();
@@ -271,9 +271,12 @@ public class UdpTransferService {
         
         activeSessions.remove(session.getSessionId());
         sessionAddresses.remove(session.getSessionId());
+        blockSendTimes.remove(session.getSessionId());
+        sessionLocks.remove(session.getSessionId());
         
         logger.info("上传完成: sessionId=" + session.getSessionId() + 
-            ", fileName=" + session.getFileName());
+            ", fileName=" + session.getFileName() + 
+            ", size=" + session.getTotalSize());
     }
 
     private void handleDownloadData(UdpTransferSession session, UdpDataPacket packet) {
@@ -291,15 +294,23 @@ public class UdpTransferService {
         }
         
         int blockNumber = packet.getBlockNumber();
-        session.getAckedBlocks().add(blockNumber);
-        session.getPendingBlocks().remove(blockNumber);
+        session.markBlockAcked(blockNumber);
+        
+        Map<Integer, Long> sendTimes = blockSendTimes.get(sessionId);
+        if (sendTimes != null) {
+            sendTimes.remove(blockNumber);
+        }
+        
+        session.resetConsecutiveTimeouts();
         
         synchronized (session) {
             session.notify();
         }
         
         if (session.getTransferType() == TransferType.DOWNLOAD) {
-            checkDownloadCompletion(session);
+            if (session.isTransferComplete()) {
+                completeDownload(session);
+            }
         }
     }
 
@@ -312,38 +323,27 @@ public class UdpTransferService {
         }
         
         int blockNumber = packet.getBlockNumber();
-        session.getAckedBlocks().remove(blockNumber);
+        session.markBlockForRetransmission(blockNumber);
+        session.incrementNackCount();
         
         if (session.getTransferType() == TransferType.DOWNLOAD) {
+            logger.debug("收到NACK，重传数据块: session=" + sessionId + ", block=" + blockNumber);
             resendBlock(session, blockNumber);
         }
     }
 
-    private void checkDownloadCompletion(UdpTransferSession session) {
-        int ackedCount = session.getAckedBlocks().size();
-        int totalBlocks = session.getTotalBlocks();
-        
-        if (ackedCount >= totalBlocks) {
-            try {
-                completeDownload(session);
-            } catch (Exception e) {
-                logger.error("完成下载失败", e);
-            }
-        }
-    }
-
-    private void completeDownload(UdpTransferSession session) throws Exception {
-        RandomAccessFile raf = session.getRaf();
-        if (raf != null) {
-            raf.close();
-            session.setRaf(null);
-        }
-        
+    private void completeDownload(UdpTransferSession session) {
         session.setStatus(TransferStatus.COMPLETED);
-        transferSessionDao.completeSession(session.getSessionId());
+        try {
+            transferSessionDao.completeSession(session.getSessionId());
+        } catch (Exception e) {
+            logger.error("更新会话状态失败: session=" + session.getSessionId(), e);
+        }
         
         activeSessions.remove(session.getSessionId());
         sessionAddresses.remove(session.getSessionId());
+        blockSendTimes.remove(session.getSessionId());
+        sessionLocks.remove(session.getSessionId());
         
         logger.info("下载完成: sessionId=" + session.getSessionId() + 
             ", fileName=" + session.getFileName());
@@ -351,33 +351,28 @@ public class UdpTransferService {
 
     private void resendBlock(UdpTransferSession session, int blockNumber) {
         try {
-            RandomAccessFile raf = session.getRaf();
-            if (raf == null) {
-                File file = new File(session.getSourceFilePath());
-                raf = new RandomAccessFile(file, "r");
-                session.setRaf(raf);
-            }
+            String sourceFilePath = session.getSourceFilePath();
+            int blockSize = session.getBlockSize();
             
-            long offset = (long) blockNumber * config.getBlockSize();
-            raf.seek(offset);
-            
-            int remaining = (int) Math.min(config.getBlockSize(), 
-                session.getTotalSize() - offset);
-            byte[] data = new byte[remaining];
-            raf.readFully(data);
+            FileBlock fileBlock = fileStorageService.readFileBlock(sourceFilePath, blockNumber, blockSize);
             
             UdpDataPacket packet = new UdpDataPacket(
                 session.getSessionId(),
                 blockNumber,
                 session.getTotalBlocks(),
-                offset,
-                data
+                (long) blockNumber * blockSize,
+                fileBlock.getData()
             );
             
-            sendPacket(packet, sessionAddresses.get(session.getSessionId()));
+            InetSocketAddress clientAddress = sessionAddresses.get(session.getSessionId());
+            if (clientAddress != null) {
+                sendPacket(packet, clientAddress);
+                recordBlockSendTime(session.getSessionId(), blockNumber);
+                session.incrementRetransmissionCount();
+            }
             
         } catch (Exception e) {
-            logger.error("重发数据块失败", e);
+            logger.error("重发数据块失败: session=" + session.getSessionId() + ", block=" + blockNumber, e);
         }
     }
 
@@ -406,6 +401,100 @@ public class UdpTransferService {
         channel.writeAndFlush(datagramPacket);
     }
 
+    private void recordBlockSendTime(String sessionId, int blockNumber) {
+        Map<Integer, Long> sendTimes = blockSendTimes.computeIfAbsent(sessionId, k -> new ConcurrentHashMap<>());
+        sendTimes.put(blockNumber, System.currentTimeMillis());
+    }
+
+    private void checkTimeouts(UdpTransferSession session) {
+        String sessionId = session.getSessionId();
+        Map<Integer, Long> sendTimes = blockSendTimes.get(sessionId);
+        
+        if (sendTimes == null || sendTimes.isEmpty()) {
+            return;
+        }
+        
+        long now = System.currentTimeMillis();
+        long timeout = config.getUdpTimeout();
+        
+        for (Map.Entry<Integer, Long> entry : new HashMap<>(sendTimes).entrySet()) {
+            int blockNumber = entry.getKey();
+            long sendTime = entry.getValue();
+            
+            if (now - sendTime > timeout) {
+                if (session.canRetry(blockNumber)) {
+                    logger.warn("数据块超时，重传: session=" + sessionId + ", block=" + blockNumber + 
+                        ", attempt=" + session.getRetryCount(blockNumber));
+                    resendBlock(session, blockNumber);
+                } else {
+                    session.incrementConsecutiveTimeouts();
+                    logger.error("数据块重传次数超限: session=" + sessionId + ", block=" + blockNumber);
+                    
+                    if (session.getConsecutiveTimeouts() >= MAX_CONSECUTIVE_TIMEOUTS) {
+                        session.setStatus(TransferStatus.FAILED);
+                        logger.error("传输失败，连续超时次数过多: session=" + sessionId);
+                    }
+                }
+            }
+        }
+    }
+
+    private void checkTimeoutSessions() {
+        for (UdpTransferSession session : activeSessions.values()) {
+            if (session.getStatus() == TransferStatus.TRANSFERRING) {
+                checkTimeouts(session);
+            }
+        }
+    }
+
+    private UdpTransferSession loadSessionFromDb(String sessionId) {
+        try {
+            Optional<TransferSessionDao.TransferSession> dbSession = 
+                transferSessionDao.findById(sessionId);
+            
+            if (dbSession.isPresent()) {
+                TransferSessionDao.TransferSession db = dbSession.get();
+                UdpTransferSession session = new UdpTransferSession();
+                session.setSessionId(db.getSessionId());
+                session.setFileId(db.getFileId());
+                session.setFileName(db.getFileName());
+                session.setUserId(db.getUserId());
+                session.setTotalSize(db.getTotalSize());
+                session.setTransferredSize(db.getTransferredSize());
+                session.setTransferType(db.getTransferType());
+                session.setStatus(db.getStatus());
+                session.setBlockSize(db.getBlockSize());
+                session.setTotalBlocks(db.getTotalBlocks());
+                session.setReceivedBlocks(db.getReceivedBlocks());
+                
+                if (db.getTransferType() == TransferType.UPLOAD) {
+                    String userDir = fileStorageDir + File.separator + db.getUserId();
+                    String tempFileName = db.getSessionId() + "_" + db.getFileName();
+                    session.setTempFilePath(userDir + File.separator + tempFileName);
+                } else {
+                    session.setSourceFilePath(db.getSourceFilePath());
+                }
+                
+                return session;
+            }
+        } catch (Exception e) {
+            logger.error("从数据库加载会话失败", e);
+        }
+        return null;
+    }
+
+    private void saveSession(UdpTransferSession session) throws Exception {
+        transferSessionDao.updateProgress(
+            session.getSessionId(),
+            session.getTransferredSize(),
+            session.getReceivedBlocks()
+        );
+        transferSessionDao.updateStatus(session.getSessionId(), session.getStatus());
+    }
+
+    private void closeSession(UdpTransferSession session) throws Exception {
+    }
+
     public UdpTransferSession createUploadSession(String fileName, long fileSize, 
                                                    String userId, long resumeOffset) throws Exception {
         String sessionId = IdGenerator.generateId();
@@ -429,19 +518,22 @@ public class UdpTransferService {
         session.setTotalBlocks(totalBlocks);
         session.setTempFilePath(tempFilePath);
         session.setTransferredSize(resumeOffset);
+        session.setMaxRetries(MAX_RETRIES);
         
         if (resumeOffset > 0) {
             int startBlock = (int) (resumeOffset / config.getBlockSize());
             for (int i = 0; i < startBlock; i++) {
-                session.getReceivedBlocks().add(i);
+                session.markBlockReceived(i);
             }
         }
         
         transferSessionDao.createSessionFromUdpSession(session);
         activeSessions.put(sessionId, session);
+        sessionLocks.put(sessionId, new ReentrantLock());
         
         logger.info("上传会话创建: sessionId=" + sessionId + 
             ", fileName=" + fileName + 
+            ", totalBlocks=" + totalBlocks +
             ", resumeOffset=" + resumeOffset);
         
         return session;
@@ -474,12 +566,15 @@ public class UdpTransferService {
         session.setTotalBlocks(totalBlocks);
         session.setSourceFilePath(metadata.getFilePath());
         session.setTransferredSize(resumeOffset);
+        session.setMaxRetries(MAX_RETRIES);
         
         transferSessionDao.createSessionFromUdpSession(session);
         activeSessions.put(sessionId, session);
+        sessionLocks.put(sessionId, new ReentrantLock());
         
         logger.info("下载会话创建: sessionId=" + sessionId + 
             ", fileId=" + fileId + 
+            ", totalBlocks=" + totalBlocks +
             ", resumeOffset=" + resumeOffset);
         
         return session;
@@ -500,28 +595,34 @@ public class UdpTransferService {
                 logger.error("发送下载数据失败", e);
                 session.setStatus(TransferStatus.FAILED);
             }
-        }).start();
+        }, "UDP-Download-" + sessionId).start();
     }
 
     private void sendDownloadData(UdpTransferSession session) throws Exception {
-        File sourceFile = new File(session.getSourceFilePath());
-        RandomAccessFile raf = new RandomAccessFile(sourceFile, "r");
-        session.setRaf(raf);
-        
+        String sourceFilePath = session.getSourceFilePath();
         int windowSize = config.getWindowSize();
-        int startBlock = (int) (session.getTransferredSize() / config.getBlockSize());
+        int blockSize = session.getBlockSize();
+        int totalBlocks = session.getTotalBlocks();
         
-        for (int blockNumber = startBlock; blockNumber < session.getTotalBlocks(); ) {
-            int pendingCount = session.getPendingBlocks().size();
+        int startBlock = (int) (session.getTransferredSize() / blockSize);
+        
+        for (int blockNumber = startBlock; blockNumber < totalBlocks; ) {
+            if (session.getStatus() != TransferStatus.TRANSFERRING) {
+                logger.warn("传输已暂停或取消: session=" + session.getSessionId());
+                break;
+            }
             
-            while (pendingCount < windowSize && blockNumber < session.getTotalBlocks()) {
-                if (session.getAckedBlocks().contains(blockNumber)) {
+            int pendingCount = session.getPendingBlocksCount();
+            
+            while (pendingCount < windowSize && blockNumber < totalBlocks) {
+                if (session.isBlockAcked(blockNumber)) {
                     blockNumber++;
                     continue;
                 }
                 
-                sendDownloadBlock(session, raf, blockNumber);
-                session.getPendingBlocks().add(blockNumber);
+                sendDownloadBlock(session, blockNumber);
+                session.addPendingBlock(blockNumber);
+                recordBlockSendTime(session.getSessionId(), blockNumber);
                 blockNumber++;
                 pendingCount++;
             }
@@ -536,11 +637,20 @@ public class UdpTransferService {
             }
             
             checkTimeouts(session);
+            
+            int progress = session.getProgress();
+            if (progress % 5 == 0) {
+                logger.debug("下载进度: session=" + session.getSessionId() + 
+                    ", progress=" + progress + "%" +
+                    ", pending=" + session.getPendingBlocksCount() +
+                    ", acked=" + session.getAckedBlocksCount());
+            }
         }
         
         long waitStart = System.currentTimeMillis();
-        while (session.getAckedBlocks().size() < session.getTotalBlocks() &&
-               System.currentTimeMillis() - waitStart < config.getUdpTimeout() * 3) {
+        while (session.getAckedBlocksCount() < totalBlocks &&
+               System.currentTimeMillis() - waitStart < config.getUdpTimeout() * 5) {
+            
             synchronized (session) {
                 try {
                     session.wait(1000);
@@ -549,96 +659,37 @@ public class UdpTransferService {
                     break;
                 }
             }
+            
+            checkTimeouts(session);
+        }
+        
+        if (session.getAckedBlocksCount() >= totalBlocks) {
+            completeDownload(session);
+        } else {
+            logger.error("下载超时，部分数据块未确认: session=" + session.getSessionId() +
+                ", acked=" + session.getAckedBlocksCount() + 
+                ", total=" + totalBlocks);
+            session.setStatus(TransferStatus.FAILED);
         }
     }
 
-    private void sendDownloadBlock(UdpTransferSession session, RandomAccessFile raf, 
-                                    int blockNumber) throws Exception {
-        long offset = (long) blockNumber * config.getBlockSize();
-        raf.seek(offset);
+    private void sendDownloadBlock(UdpTransferSession session, int blockNumber) throws Exception {
+        String sourceFilePath = session.getSourceFilePath();
+        int blockSize = session.getBlockSize();
         
-        int remaining = (int) Math.min(config.getBlockSize(), 
-            session.getTotalSize() - offset);
-        byte[] data = new byte[remaining];
-        raf.readFully(data);
+        FileBlock fileBlock = fileStorageService.readFileBlock(sourceFilePath, blockNumber, blockSize);
         
         UdpDataPacket packet = new UdpDataPacket(
             session.getSessionId(),
             blockNumber,
             session.getTotalBlocks(),
-            offset,
-            data
+            (long) blockNumber * blockSize,
+            fileBlock.getData()
         );
         
         InetSocketAddress clientAddress = sessionAddresses.get(session.getSessionId());
         if (clientAddress != null) {
             sendPacket(packet, clientAddress);
-        }
-        
-        session.getPendingBlocks().add(blockNumber);
-    }
-
-    private void checkTimeouts(UdpTransferSession session) {
-        Set<Integer> pending = new HashSet<>(session.getPendingBlocks());
-        for (int block : pending) {
-            if (block >= session.getAckedBlocks().size()) {
-                resendBlock(session, block);
-            }
-        }
-    }
-
-    private void checkTimeoutSessions() {
-        long now = System.currentTimeMillis();
-        
-        for (Map.Entry<String, UdpTransferSession> entry : activeSessions.entrySet()) {
-            UdpTransferSession session = entry.getValue();
-            
-            if (session.getStatus() == TransferStatus.TRANSFERRING) {
-            }
-        }
-    }
-
-    private UdpTransferSession loadSessionFromDb(String sessionId) {
-        try {
-            Optional<TransferSessionDao.TransferSession> dbSession = 
-                transferSessionDao.findById(sessionId);
-            
-            if (dbSession.isPresent()) {
-                TransferSessionDao.TransferSession db = dbSession.get();
-                UdpTransferSession session = new UdpTransferSession();
-                session.setSessionId(db.getSessionId());
-                session.setFileId(db.getFileId());
-                session.setFileName(db.getFileName());
-                session.setUserId(db.getUserId());
-                session.setTotalSize(db.getTotalSize());
-                session.setTransferredSize(db.getTransferredSize());
-                session.setTransferType(db.getTransferType());
-                session.setStatus(db.getStatus());
-                session.setBlockSize(db.getBlockSize());
-                session.setTotalBlocks(db.getTotalBlocks());
-                session.setReceivedBlocks(db.getReceivedBlocks());
-                
-                return session;
-            }
-        } catch (Exception e) {
-            logger.error("从数据库加载会话失败", e);
-        }
-        return null;
-    }
-
-    private void saveSession(UdpTransferSession session) throws Exception {
-        transferSessionDao.updateProgress(
-            session.getSessionId(),
-            session.getTransferredSize(),
-            session.getReceivedBlocks()
-        );
-        transferSessionDao.updateStatus(session.getSessionId(), session.getStatus());
-    }
-
-    private void closeSession(UdpTransferSession session) throws Exception {
-        RandomAccessFile raf = session.getRaf();
-        if (raf != null) {
-            raf.close();
         }
     }
 
@@ -652,5 +703,42 @@ public class UdpTransferService {
             session = loadSessionFromDb(sessionId);
         }
         return session;
+    }
+    
+    public TransferStats getTransferStats() {
+        TransferStats stats = new TransferStats();
+        stats.setActiveSessions(activeSessions.size());
+        
+        int totalPending = 0;
+        int totalAcked = 0;
+        int totalRetransmitted = 0;
+        
+        for (UdpTransferSession session : activeSessions.values()) {
+            totalPending += session.getPendingBlocksCount();
+            totalAcked += session.getAckedBlocksCount();
+            totalRetransmitted += session.getRetransmissionCount();
+        }
+        
+        stats.setTotalPendingBlocks(totalPending);
+        stats.setTotalAckedBlocks(totalAcked);
+        stats.setTotalRetransmissions(totalRetransmitted);
+        
+        return stats;
+    }
+    
+    public static class TransferStats {
+        private int activeSessions;
+        private int totalPendingBlocks;
+        private int totalAckedBlocks;
+        private int totalRetransmissions;
+        
+        public int getActiveSessions() { return activeSessions; }
+        public void setActiveSessions(int activeSessions) { this.activeSessions = activeSessions; }
+        public int getTotalPendingBlocks() { return totalPendingBlocks; }
+        public void setTotalPendingBlocks(int totalPendingBlocks) { this.totalPendingBlocks = totalPendingBlocks; }
+        public int getTotalAckedBlocks() { return totalAckedBlocks; }
+        public void setTotalAckedBlocks(int totalAckedBlocks) { this.totalAckedBlocks = totalAckedBlocks; }
+        public int getTotalRetransmissions() { return totalRetransmissions; }
+        public void setTotalRetransmissions(int totalRetransmissions) { this.totalRetransmissions = totalRetransmissions; }
     }
 }
