@@ -31,6 +31,7 @@
         <graalvm.version>23.1.0</graalvm.version>
         <protobuf.version>3.25.0</protobuf.version>
         <jackson.version>2.15.3</jackson.version>
+        <zookeeper.version>3.9.1</zookeeper.version>
     </properties>
 
     <dependencyManagement>
@@ -99,6 +100,21 @@
                 <groupId>com.google.protobuf</groupId>
                 <artifactId>protobuf-java</artifactId>
                 <version>${protobuf.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.zookeeper</groupId>
+                <artifactId>zookeeper</artifactId>
+                <version>${zookeeper.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.curator</groupId>
+                <artifactId>curator-framework</artifactId>
+                <version>5.5.0</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.curator</groupId>
+                <artifactId>curator-recipes</artifactId>
+                <version>5.5.0</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

@@ -22,7 +22,6 @@ public class ServerMain {
     private static NettyTcpServer tcpServer;
     private static UdpTransferService udpTransferService;
     private static FileStorageService fileStorageService;
-    private static EdgeCacheService edgeCacheService;
     private static NettyServerConfig config;
     private static DataSourceManager dataSourceManager;
     private static TransactionTemplate transactionTemplate;
@@ -52,9 +51,6 @@ public class ServerMain {
                 30
             );
             logger.info("FileStorageService 已初始化，缓存容量: 100项，TTL: 30分钟");
-            
-            edgeCacheService = new EdgeCacheService(fileStorageService);
-            logger.info("EdgeCacheService 已初始化");
             
             UserDao userDao = new UserDao(dataSourceManager);
             FileDao fileDao = new FileDao(dataSourceManager);
@@ -286,11 +282,6 @@ public class ServerMain {
             if (udpTransferService != null && udpTransferService.isRunning()) {
                 udpTransferService.stop();
                 logger.info("UDP服务器已停止");
-            }
-            
-            if (edgeCacheService != null) {
-                edgeCacheService.shutdown();
-                logger.info("边缘缓存服务已停止");
             }
             
             if (fileStorageService != null) {

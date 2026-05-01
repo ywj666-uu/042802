@@ -1,6 +1,8 @@
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\codec\NettyMessageDecoder.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\codec\NettyMessageEncoder.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\codec\UdpPacketCodec.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\coordination\DistributedCoordinationService.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\coordination\NodeInfo.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\model\Block.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\model\CacheEntry.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\model\CacheNode.java
@@ -28,11 +30,10 @@ D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\comm
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\protocol\UdpDataPacket.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\FileBlockTransferAdapter.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\HeartbeatManager.java
+D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\NIO2FileTransferEngine.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\TransferStateStore.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\TransferTask.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\transfer\TransferTaskManager.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\util\FileUtil.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\util\IdGenerator.java
 D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\util\SecurityUtil.java
-D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\util\TextSummarizer.java
-D:\桌面\ywj solo coder\042802\042802\common\src\main\java\com\distributed\common\wasm\WasmModuleManager.java

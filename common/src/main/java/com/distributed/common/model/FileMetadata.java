@@ -17,6 +17,7 @@ public class FileMetadata implements Serializable {
     private FileCategory category;
     private String description;
     private boolean isPublic;
+    private String checksum;
 
     public FileMetadata() {
         this.createTime = LocalDateTime.now();
@@ -110,6 +111,14 @@ public class FileMetadata implements Serializable {
 
     public void setPublic(boolean aPublic) {
         isPublic = aPublic;
+    }
+
+    public String getChecksum() {
+        return checksum;
+    }
+
+    public void setChecksum(String checksum) {
+        this.checksum = checksum;
     }
 
     public String getFormattedFileSize() {

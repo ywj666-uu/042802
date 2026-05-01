@@ -1,8 +1,7 @@
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\config\NettyServerConfig.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\config\ServerConfig.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\edge\DataPipeline.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\edge\EdgeGatewayService.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\edge\EdgeNode.java
+D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\coordination\DistributedFileIndex.java
+D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\coordination\ZookeeperCoordinationService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\manager\ChannelManager.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\manager\TransactionCallback.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\manager\TransactionTemplate.java
@@ -15,14 +14,9 @@ D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\serv
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\UdpTransferService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\network\UdpTransferSession.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\ServerMain.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\AISummaryService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\AuthService.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\BlockchainService.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\EdgeCacheService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\FileService.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\IntelligentMetadataExtractor.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\LogService.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\QuotaPredictionService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\QuotaService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\service\RelayTransferService.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\dao\BlockchainDao.java
@@ -38,9 +32,4 @@ D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\serv
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\DataSourceManager.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\DataStorageManager.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\FileStorageService.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\objectstore\LocalFileStorageStrategy.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\objectstore\ObjectStorageConfig.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\objectstore\ObjectStorageService.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\objectstore\StorageStrategy.java
-D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\storage\objectstore\UnifiedStorageManager.java
 D:\桌面\ywj solo coder\042802\042802\server\src\main\java\com\distributed\server\util\QRCodeGenerator.java
